@@ -31,6 +31,9 @@
     MIN_DELAY_MS: 60000,       // wait between applications (randomized between min/max)
     MAX_DELAY_MS: 150000,
     geminiKey: __CFG.geminiKey || '',   // optional: Gemini API key for unmatched questions
+    geminiModel: __CFG.geminiModel || 'gemini-3.8-flash',
+    groqKey: __CFG.groqKey || '',
+    groqModel: __CFG.groqModel || 'openai/gpt-oss-120b',
 
     // Job titles to apply to (case-insensitive substring match on the job title)
     TITLE_KEYWORDS: [
@@ -38,13 +41,14 @@
       'frontend', 'front end', 'software engineer', 'software developer',
       'web developer', 'ai engineer', 'ai developer', 'ml engineer',
       'react', 'node', 'javascript', 'typescript', 'python', 'mobile',
-      'react native', 'sde', 'member of technical staff',
-      'platform engineer', 'founding engineer',
+      'react native', 'sde',
+      'graduate engineer trainee', 'trainee software', 'trainee developer', 'trainee engineer',
     ],
     // Skip jobs whose title contains any of these
     TITLE_BLOCKLIST: [
-      'senior', 'principal', 'director', 'manager', 'lead', 'devops',
-      'data engineer', 'qa', 'test', 'intern', 'designer', 'sales', 'marketing',
+      'senior', 'sr.', 'sr ', 'staff', 'principal', 'director', 'manager', 'lead', 'architect', 'head of', 'vp', 'chief',
+      'sde-2', 'sde 2', 'sde-3', 'sde 3', 'mid-level', 'mid level', 'devops',
+      'data engineer', 'qa', 'test', 'designer', 'sales', 'marketing',
       'teacher', 'trainer', 'tutor', 'instructor', 'coach',
       '.net', 'c#', 'php', 'ruby', 'golang', 'ios', 'android native', 'flutter',
     ],
@@ -79,17 +83,19 @@
     [/portfolio|personal website/i, CV.portfolio],
     [/linkedin|github|portfolio|website|link/i, CV.links],
     [/why (do you want|are you interested|this role|this company|us|join)/i,
-      `I ship production features end to end. ${CV.highlights[0] || ''}. This role matches my stack directly, and I want to keep building products with real ownership.`],
+      `I build full-stack web apps with ${CV.skills.split(',').slice(0, 6).join(', ').trim()}, and I'm looking to work closely with a product team where I can ship real features early on.`],
     [/tell (us|me) about yourself|introduce yourself|about you/i,
-      `I'm ${CV.name}, ${CV.currentRole}. ${CV.highlights[0] || ''}. Previously: ${CV.highlights[2] || ''}. ${CV.highlights[3] || ''}.`],
+      `I'm ${CV.name}, a ${CV.education} graduate with ${CV.yearsOfExperience || 'internship experience'} working across ${CV.skills.split(',').slice(0, 6).join(', ').trim()}.`],
     [/(biggest|proudest|favorite) (project|achievement|accomplishment)|worked on/i,
-      `${CV.highlights[0] || ''}. I owned it end to end, from architecture through deployment and CI/CD.`],
+      `I've built full-stack projects using ${CV.skills.split(',').slice(0, 6).join(', ').trim()} and ${CV.highlights[2] || CV.highlights[0] || 'owned features end to end'}.`],
     [/react|frontend|front-end/i,
-      `Strong frontend experience: React.js, Next.js, Redux, TypeScript and Tailwind CSS, plus React Native for cross-platform mobile apps.`],
+      `I build responsive frontends with React.js, JavaScript, and TypeScript, connecting cleanly to REST APIs.`],
     [/node|backend|back-end|api/i,
-      `I build production backends daily: Node.js/Express and Python/FastAPI, REST + GraphQL, WebSockets, MongoDB/PostgreSQL/Redis, on cloud with Docker and CI/CD.`],
+      `I build backends with Node.js, Express.js, Python/FastAPI, and Spring Boot, backed by MongoDB and PostgreSQL with Docker and CI/CD.`],
     [/\b(ai|llm|ml|machine learning|genai|langchain)\b/i,
-      `AI is a core focus: production GenAI agents, RAG pipelines, prompt engineering, tool calling, MCP and multi-agent systems.`],
+      `I work with Python, FastAPI, and LLM APIs to integrate AI features into full-stack web applications.`],
+    [/branch|stream|speciali[sz]ation|department|discipline|major/i, CV.branch || CV.education],
+    [/cgpa|gpa|percentage|score|marks/i, CV.cgpa || '8.23'],
     [/education|degree|university|college/i, CV.education],
     [/phone|contact number|mobile/i, CV.phone],
     [/e-?mail/i, CV.email],
@@ -100,26 +106,91 @@
     `I'm ${CV.name}, ${CV.currentRole}. Happy to elaborate in an interview — key highlights: ` +
     CV.highlights.slice(0, 2).join('; ') + '.';
 
-  // ============== COVER LETTER (per-job: company + title filled in) ==============
+  // ============== COVER LETTER / COMPANY INTEREST ==============
   function coverLetter(company, title) {
-    return `${CV.name}
-${CV.phone} · ${CV.email}
-${CV.linkedin} · ${CV.github} · ${CV.portfolio}
+    const isFresher = !CV.currentRole || /^fresher$/i.test(CV.currentRole.trim());
+    const intro = isFresher
+      ? `I'm a ${CV.education || 'Computer Science'} graduate with ${CV.yearsOfExperience || 'hands-on internship experience'}`
+      : `I'm currently ${CV.currentRole}`;
+    const topSkills = CV.skills.split(',').slice(0, 6).map((s) => s.trim()).filter(Boolean).join(', ');
+    return `Hi ${company ? company + ' team' : 'there'},
 
-Dear ${company ? company + ' team' : 'Hiring Manager'},
+I'd love to be considered for the ${title || 'Full Stack Developer'} role at ${company || 'your team'}. ${intro}, working primarily with ${topSkills}.
 
-I'd like to apply for the ${title || 'Full Stack Developer'} position at ${company || 'your company'}.
+I enjoy building end-to-end features, picking up new tools quickly, and collaborating directly on product engineering. Happy to share my work or chat anytime.
 
-I'm currently ${CV.currentRole || 'a software developer'}, working daily with ${CV.skills.split(',').slice(0, 8).join(',').trim()}. A recent example of my work: ${CV.highlights[0] || 'shipping production features end to end'}.
-
-${CV.highlights[1] ? CV.highlights[1] + '.' : ''}${CV.highlights[2] ? ' ' + CV.highlights[2] + '.' : ''}
-
-I'm interested in this role because the ${title || 'Full Stack Developer'} role matches the stack I work in every day, and I'd get to own features end to end${company ? ' at ' + company : ''}. Happy to walk through any of the above if it's useful.
-
-Thank you for your time.
-
-Sincerely,
+Thanks,
 ${CV.name}`;
+  }
+
+  function getJobContext() {
+    const desc = document.querySelector('[class*="description" i], [data-test*="JobDescription" i], main')?.innerText || document.body.innerText || '';
+    return desc.replace(/\s+/g, ' ').trim().slice(0, 1400);
+  }
+
+  async function callLLM(prompt) {
+    if (typeof window !== 'undefined' && typeof window.__aaAskLLM === 'function') {
+      try {
+        const text = await window.__aaAskLLM(prompt);
+        if (text) return text;
+      } catch (e) {
+        log('Runner LLM call failed:', e.message);
+      }
+    }
+    if (CONFIG.groqKey) {
+      try {
+        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${CONFIG.groqKey}` },
+          body: JSON.stringify({ model: CONFIG.groqModel || 'openai/gpt-oss-120b', messages: [{ role: 'user', content: prompt }], temperature: 0.4 }),
+        });
+        const data = await res.json();
+        const text = data?.choices?.[0]?.message?.content?.trim();
+        if (text) return text;
+      } catch (e) {
+        log('Groq call failed:', e.message);
+      }
+    }
+    if (CONFIG.geminiKey) {
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${CONFIG.geminiModel || 'gemini-3.8-flash'}:generateContent?key=${CONFIG.geminiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
+          }
+        );
+        const data = await res.json();
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+        if (text) return text;
+      } catch (e) {
+        log('Gemini call failed:', e.message);
+      }
+    }
+    return '';
+  }
+
+  async function answerCompanyInterest(company, title, jobContext) {
+    const hasLLM = CONFIG.groqKey || CONFIG.geminiKey || (typeof window !== 'undefined' && typeof window.__aaAskLLM === 'function');
+    if (hasLLM) {
+      const prompt = `Write a short, natural, human-sounding answer (2 to 4 sentences, under 75 words) to the application question "What interests you about working for ${company || 'this company'}?" for the "${title || 'Software Engineer'}" role.
+
+Rules:
+- Sound like a real, thoughtful early-career engineer writing directly to a founder/hiring manager.
+- Be specific and impactful: mention one concrete detail from the company/job description below if available, and connect it to my actual skills/background.
+- Plain conversational text only. No greeting header ("Dear..."), no sign-off, no bullet points, no markdown, no em-dashes, and NO AI clichés ("thrilled", "aligns seamlessly", "testament", "delve", "passionate about leveraging").
+- Only state facts, skills, and experience actually present in the candidate profile below; NEVER invent specific past projects, dashboards, or companies. Skip irrelevant school hobbies.
+
+Candidate profile:
+${CV.profileContext || `Name: ${CV.name}\nEducation: ${CV.education}${CV.branch ? ` (${CV.branch})` : ''}\nExperience: ${CV.yearsOfExperience}\nSkills: ${CV.skills}`}
+
+Company / Job snippet:
+${jobContext || `${company || 'Company'} — ${title || 'Software Engineer'}`}`;
+      const reply = await callLLM(prompt);
+      if (reply) return reply;
+    }
+    return coverLetter(company, title);
   }
 
   // ======================= HELPERS =======================
@@ -135,6 +206,23 @@ ${CV.name}`;
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  async function typeHuman(el, value) {
+    const str = String(value || '');
+    if (el.tagName === 'SELECT' || str.length <= 20) {
+      setValue(el, str);
+      await sleep(250 + Math.random() * 350);
+      return;
+    }
+    el.focus();
+    let i = 0;
+    while (i < str.length) {
+      const step = 6 + Math.floor(Math.random() * 10);
+      i = Math.min(str.length, i + step);
+      setValue(el, str.slice(0, i));
+      await sleep(25 + Math.random() * 55);
+    }
   }
 
   function labelTextOf(el) {
@@ -198,31 +286,16 @@ ${CV.name}`;
     return null;
   }
 
-  async function answerQuestion(questionText) {
+  async function answerQuestion(questionText, jobContext = '', company = '', title = '') {
+    if (/what interests you|why (do you want|are you interested|this company|work (at|for|with) us)/i.test(questionText)) {
+      return answerCompanyInterest(company, title, jobContext);
+    }
     for (const [pattern, answer] of QA_BANK) {
       if (pattern.test(questionText)) return answer;
     }
-    if (CONFIG.geminiKey) {
-      try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${CONFIG.geminiKey}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text:
-                `You are answering a job application question on my behalf. Answer in first person, 2-4 sentences, professional, no markdown.\n\nMy CV:\n${JSON.stringify(CV)}\n\nQuestion: ${questionText}` }] }],
-            }),
-          }
-        );
-        const data = await res.json();
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (text) return text;
-      } catch (e) {
-        log('Gemini call failed, using generic answer:', e.message);
-      }
-    }
-    return GENERIC_ANSWER;
+    const prompt = `You are answering a job application question on my behalf in 2-3 short, natural, human sentences (no markdown, no AI buzzwords).\n\nMy CV:\n${JSON.stringify(CV)}\n\nQuestion: ${questionText}`;
+    const llmText = await callLLM(prompt);
+    return llmText || GENERIC_ANSWER;
   }
 
   // ======================= SELECTORS (edit here if Wellfound changes) =======================
@@ -299,6 +372,18 @@ ${CV.name}`;
       log('  ⚠ no Apply button found for this job — skipping (not counting as sent)');
       return false;
     }
+    const jobContext = getJobContext();
+    // Human-like JD reading dwell + AI fit check before opening the apply dialog
+    window.scrollBy({ top: 260, behavior: 'smooth' });
+    await sleep(2500 + Math.random() * 3000);
+    if (typeof window !== 'undefined' && typeof window.__aaScoreJob === 'function') {
+      const fit = await window.__aaScoreJob({ title, company, jdText: jobContext, site: 'wellfound' }).catch(() => null);
+      if (fit && !fit.apply) {
+        log(`  ⏭ JD fit skip (${fit.score}/10): ${fit.reason}`);
+        return false;
+      }
+      if (fit && fit.reason) log(`  ✔ JD fit ok (${fit.score}/10: ${fit.reason})`);
+    }
     openBtn.scrollIntoView({ block: 'center' });
     await sleep(400);
     openBtn.click();
@@ -318,26 +403,32 @@ ${CV.name}`;
       return false;
     }
 
-    // 1. Cover letter: the big textarea ("What interests you about working for this company?")
+    // 1. Cover letter / "What interests you about working for this company?"
     const textareas = [...scope.querySelectorAll('textarea')].filter(visible);
     if (textareas.length) {
-      setValue(textareas[0], coverLetter(company, title));
-      log('  ✍ cover letter filled');
+      const firstLabel = labelTextOf(textareas[0]);
+      const reply = /company|interest|why|cover letter|about/i.test(firstLabel) || textareas.length === 1
+        ? await answerCompanyInterest(company, title, jobContext)
+        : await answerQuestion(firstLabel, jobContext, company, title);
+      await typeHuman(textareas[0], reply);
+      log('  ✍ company interest / cover letter filled');
     }
 
     // 2. Any extra question textareas/inputs — find their label text and answer from CV
     const extraFields = [
       ...textareas.slice(1),
-      ...[...scope.querySelectorAll('input[type="text"]:not([value])')].filter(visible),
+      ...[...scope.querySelectorAll('input[type="text"], input[type="number"], input[type="url"], input[type="tel"], input:not([type])')].filter(visible),
     ];
     for (const field of extraFields) {
+      if (field.value && field.value.trim()) continue;
       const label = labelTextOf(field);
       if (/search/i.test(label)) continue; // page search box, not an application question
-      const answer = await answerQuestion(label);
+      const answer = await answerQuestion(label, jobContext, company, title);
       // unknown question + optional field → leave blank rather than paste a generic paragraph
       const required = field.required || field.getAttribute('aria-required') === 'true' || /\*/.test(label);
       if (answer === GENERIC_ANSWER && !required) { log(`  ⏭ optional unknown question skipped: "${label.slice(0, 50)}"`); continue; }
-      setValue(field, answer);
+      await sleep(500 + Math.random() * 900);
+      await typeHuman(field, answer);
       log(`  ✍ answered: "${label.slice(0, 60)}..."`);
     }
 
@@ -397,12 +488,25 @@ ${CV.name}`;
       // "Yes / willing to relocate" wins first; for location pickers, whatever
       // location the job lists is fine (opts[0] is the job's own location) —
       // never leave a location/relocation dropdown unanswered.
-      const pick =
+      const selLabel = labelTextOf(sel);
+      let pick = null;
+      if (typeof window !== 'undefined' && typeof window.__aaPickOption === 'function') {
+        const idx = await window.__aaPickOption({ question: selLabel, options: opts.map((o) => o.text.trim()) }).catch(() => -1);
+        if (idx === -2) {
+          log(`  🚫 dealbreaker select ("${selLabel.slice(0, 40)}") — skipping`);
+          findButtonByText(scope, /close|cancel|×/i)?.click();
+          return false;
+        }
+        if (idx >= 0) pick = opts[idx];
+      }
+      const city = (CV.location || '').split(',')[0].trim().toLowerCase();
+      const cityRe = /^bengal/i.test(city) ? /bengaluru|bangalore|bengalore/i : (city ? new RegExp(city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null);
+      pick = pick ||
         opts.find((o) => YES.test(o.text)) ||
-        opts.find((o) => CV.location && o.text.toLowerCase().includes(CV.location.split(',')[0].trim().toLowerCase())) ||
+        (cityRe && opts.find((o) => cityRe.test(o.text))) ||
         opts[0];
       setValue(sel, pick.value);
-      log(`  ☑ selected "${pick.text.trim()}" for "${labelTextOf(sel).slice(0, 50)}"`);
+      log(`  ☑ selected "${pick.text.trim()}" for "${selLabel.slice(0, 50)}"`);
     }
 
     const radioGroups = {};
@@ -413,9 +517,21 @@ ${CV.name}`;
       const groupCtx = (group[0].closest('fieldset')?.textContent || group.map((r) => labelTextOf(r)).join(' ')).slice(0, 200);
       let pick = null;
       if (/gender|^sex\b/i.test(groupCtx)) {
-        pick = group.find((r) => { const l = labelTextOf(r); return /male/i.test(l) && !/female/i.test(l); });
+        const g = (CV.gender || '').trim().toLowerCase();
+        if (g === 'female') pick = group.find((r) => /female/i.test(labelTextOf(r)));
+        else if (g === 'male') pick = group.find((r) => { const l = labelTextOf(r); return /\bmale\b/i.test(l) && !/female/i.test(l); });
+        else if (g) pick = group.find((r) => labelTextOf(r).toLowerCase().includes(g));
+        if (!pick) pick = group.find((r) => /prefer not|decline/i.test(labelTextOf(r)));
       } else if (/disability|disabled/i.test(groupCtx)) {
         pick = group.find((r) => /no disability|not disabled|^no\b|none/i.test(labelTextOf(r)));
+      } else if (typeof window !== 'undefined' && typeof window.__aaPickOption === 'function') {
+        const idx = await window.__aaPickOption({ question: groupCtx, options: group.map((r) => labelTextOf(r).trim()) }).catch(() => -1);
+        if (idx === -2) {
+          log(`  🚫 dealbreaker radio ("${groupCtx.slice(0, 40)}") — skipping`);
+          findButtonByText(scope, /close|cancel|×/i)?.click();
+          return false;
+        }
+        if (idx >= 0) pick = group[idx];
       }
       pick = pick || group.find((r) => YES.test(labelTextOf(r))) || group[0];
       if (!pick.checked) pick.click();
@@ -484,7 +600,8 @@ ${CV.name}`;
   const titleOk = (t) => {
     const lower = t.toLowerCase();
     return CONFIG.TITLE_KEYWORDS.some((k) => lower.includes(k)) &&
-           !CONFIG.TITLE_BLOCKLIST.some((k) => lower.includes(k));
+           !CONFIG.TITLE_BLOCKLIST.some((k) => lower.includes(k)) &&
+           !/\b(?:ii|iii|iv)\b/.test(lower);
   };
 
   // 2026 UI: job cards no longer carry an Apply button. Clicking the job link opens
@@ -510,6 +627,9 @@ ${CV.name}`;
         const days = unit === 'day' ? n : unit === 'week' ? n * 7 : n * 30;
         if (days > 14) continue;
       }
+      // skip cards explicitly asking for 3+ years of experience (fresher/0-2y target)
+      const exp = row.textContent.match(/\b(\d+)\s*\+?\s*(?:[-–—]|to\s*)?\s*\d*\s*(?:years?|yrs?)\b/i);
+      if (exp && Number(exp[1]) > 2) continue;
       const company = (row.querySelector('img[alt*="logo" i]')?.alt || '')
         .replace(/company logo/i, '').trim();
       const salary = (row.textContent.match(/(?:₹|\$|€)\s?[\d.,k]+\s?(?:[–-]\s?(?:₹|\$|€)?\s?[\d.,k]+)?k?/i) || [''])[0].trim();
@@ -631,7 +751,8 @@ ${CV.name}`;
 
     if (!jobs.length) {
       // Diagnostics so failures are debuggable from the console output
-      log(`(this page: ${allRows.length} job cards found, 0 match filters` +
+      log((!allRows.length ? 'DOM_HEALTH: ' : '') +
+          `(this page: ${allRows.length} job cards found, 0 match filters` +
           (allRows.length ? ` — sample titles: ${allRows.slice(0, 3).map((j) => `"${j.title}"`).join(', ')}` : '') + ')');
 
       // Try to load more results on this page first

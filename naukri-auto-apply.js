@@ -15,6 +15,7 @@
  *    and re-paste to apply for real.
  *
  * WHAT IT DOES PER JOB:
+ * - Applies only to jobs posted within the last 24 hours.
  * - Skips "Apply on company site" (external) and already-applied jobs.
  * - Clicks Apply (one-click — Naukri sends your profile + resume).
  * - If Naukri's chatbot questionnaire pops up, answers each question from the
@@ -39,7 +40,6 @@
   const CONFIG = {
     DRY_RUN: true,             // true = open jobs + locate Apply but never click it. Flip to false when ready.
     MAX_APPLICATIONS: 15,      // stop after this many applications this run (tracked across pastes)
-    EXTERNAL_BATCH: 4,         // queue this many "apply on company site" jobs, then yield to the runner
     // Wait between applications, randomised between min/max. Raised from 8-20s: an
     // hourly run only needs ~10 applications, so there is a whole hour to spread them
     // over, and a steady application every 10s is a far stronger automation signal
@@ -47,29 +47,15 @@
     MIN_DELAY_MS: 45000,
     MAX_DELAY_MS: 120000,
     geminiKey: __CFG.geminiKey || '',   // optional: Gemini API key for unmatched chatbot questions
+    geminiModel: __CFG.geminiModel || 'gemini-3.8-flash',
+    groqKey: __CFG.groqKey || '',       // optional: Groq API key (supports openai/gpt-oss-120b)
+    groqModel: __CFG.groqModel || 'openai/gpt-oss-120b',
 
-    // Job titles to apply to (case-insensitive substring match on the job title)
-    TITLE_KEYWORDS: [
-      'full stack', 'fullstack', 'full-stack', 'mern', 'backend', 'back end',
-      'frontend', 'front end', 'software engineer', 'software developer',
-      'web developer', 'ai engineer', 'ai developer', 'ai specialist',
-      'ml engineer', 'artificial intelligence', 'machine learning',
-      'generative ai', 'gen ai', 'genai', 'llm', 'agentic',
-      'react', 'node', 'javascript', 'js developer', 'js engineer',
-      'typescript', 'python', 'mobile',
-      'react native', 'sde', 'member of technical staff',
-    ],
-    // Skip jobs whose title contains any of these
-    TITLE_BLOCKLIST: [
-      'senior staff', 'principal', 'director', 'manager', 'lead', 'devops',
-      'data engineer', 'qa', 'test', 'intern', 'designer', 'sales', 'marketing',
-      '.net', 'c#', 'php', 'ruby', 'golang', 'ios', 'android native', 'flutter',
-    ],
   };
 
   // ======================= CV DATA (from .env via the runner) =======================
   const CV = __CFG.CV || {
-    name: '', email: '', phone: '', location: '', currentRole: '', company: '', education: '',
+    name: '', email: '', phone: '', location: '', currentRole: '', company: '', education: '', branch: '',
     yearsOfExperience: '', yearsNumber: '1', skills: '', highlights: ['', '', '', '', ''], noticePeriod: '',
     currentCTC: '', expectedCTC: '', currentSalary: '', expectedSalary: '', dob: '', gender: '',
     workAuth: '', github: '', linkedin: '', portfolio: '', links: '', remoteOk: '', relocate: '', startDate: '',
@@ -94,15 +80,17 @@
     [/portfolio|personal website/i, CV.portfolio],
     [/linkedin|github|portfolio|website|link/i, CV.links],
     [/why (do you want|are you interested|this role|this company|us|join)/i,
-      `I ship production features end to end. ${CV.highlights[0] || ''}. This role matches my stack directly, and I want to keep building products with real ownership.`],
+      `I build full-stack web apps with ${CV.skills.split(',').slice(0, 6).join(', ').trim()}, and I'm looking to contribute and grow with a strong engineering team.`],
     [/tell (us|me) about yourself|introduce yourself|about you|summary/i,
-      `I'm ${CV.name}, ${CV.currentRole}. ${CV.highlights[0] || ''}. Previously: ${CV.highlights[2] || ''}. ${CV.highlights[3] || ''}.`],
+      `I'm ${CV.name}, a ${CV.education} graduate with ${CV.yearsOfExperience || 'internship experience'} working across ${CV.skills.split(',').slice(0, 6).join(', ').trim()}.`],
     [/react|frontend|front-end/i,
-      `Strong frontend experience: React.js, Next.js, Redux, TypeScript and Tailwind CSS, plus React Native.`],
+      `I build responsive frontends with React.js, JavaScript, and TypeScript, connecting cleanly to REST APIs.`],
     [/node|backend|back-end|api/i,
-      `I build production backends daily: Node.js/Express and Python/FastAPI, REST + GraphQL, WebSockets, MongoDB/PostgreSQL/Redis, on cloud with Docker and CI/CD.`],
+      `I build backends with Node.js, Express.js, Python/FastAPI, and Spring Boot, backed by MongoDB and PostgreSQL with Docker and CI/CD.`],
     [/\b(ai|llm|ml|machine learning|genai|langchain)\b/i,
-      `AI is a core focus: production GenAI agents, RAG pipelines, tool calling, MCP and multi-agent systems.`],
+      `I work with Python, FastAPI, and LLM APIs to integrate AI features into full-stack web applications.`],
+    [/branch|stream|speciali[sz]ation|department|discipline|major/i, CV.branch || CV.education],
+    [/cgpa|gpa|percentage|score|marks/i, CV.cgpa || '8.23'],
     [/education|degree|university|college|qualification/i, CV.education],
     [/phone|contact number|mobile/i, CV.phone],
     [/^name$|your name|full name|candidate name|first name/i, CV.name],
@@ -127,11 +115,13 @@
   const log = (...a) => console.log('%c[auto-apply]', 'color:#4a90d9;font-weight:bold', ...a);
 
   function visible(el) {
-    return el && el.offsetParent !== null && !el.disabled;
+    // getClientRects() works for position:fixed elements (e.g. chatbot Save footers)
+    // where offsetParent is null.
+    return el && el.getClientRects().length > 0 && !el.disabled && el.getAttribute('aria-disabled') !== 'true';
   }
 
   function findButtonByText(root, regex) {
-    return [...root.querySelectorAll('button, a, [role="button"], [type="submit"], div[class*="btn" i]')]
+    return [...root.querySelectorAll('button, a, [role="button"], [type="submit"], div[class*="btn" i], [class*="send" i], [class*="save" i], [class*="submit" i]')]
       .find((b) => visible(b) && regex.test(b.textContent.trim()) && b.textContent.trim().length < 40);
   }
 
@@ -146,31 +136,65 @@
     return null;
   }
 
-  async function answerQuestion(questionText) {
-    for (const [pattern, answer] of QA_BANK) {
-      if (pattern.test(questionText)) return answer;
+  async function callLLM(prompt) {
+    if (typeof window !== 'undefined' && typeof window.__aaAskLLM === 'function') {
+      try {
+        const text = await window.__aaAskLLM(prompt);
+        if (text) return text;
+      } catch (e) {
+        log('Runner LLM call failed:', e.message);
+      }
+    }
+    if (CONFIG.groqKey) {
+      try {
+        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${CONFIG.groqKey}`,
+          },
+          body: JSON.stringify({
+            model: CONFIG.groqModel || 'openai/gpt-oss-120b',
+            messages: [{ role: 'user', content: prompt }],
+            temperature: 0.2,
+          }),
+        });
+        const data = await res.json();
+        const text = data?.choices?.[0]?.message?.content?.trim();
+        if (text) return text;
+      } catch (e) {
+        log('Groq call failed:', e.message);
+      }
     }
     if (CONFIG.geminiKey) {
       try {
         const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${CONFIG.geminiKey}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${CONFIG.geminiModel || 'gemini-3.8-flash'}:generateContent?key=${CONFIG.geminiKey}`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text:
-                `You are answering a job application chatbot question on my behalf. Answer in first person, 1-3 sentences, professional, no markdown. If the question expects a number, answer with just the number.\n\nMy CV:\n${JSON.stringify(CV)}\n\nQuestion: ${questionText}` }] }],
-            }),
+            body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
           }
         );
         const data = await res.json();
         const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
         if (text) return text;
       } catch (e) {
-        log('Gemini call failed, using generic answer:', e.message);
+        log('Gemini call failed:', e.message);
       }
     }
-    return GENERIC_ANSWER;
+    return '';
+  }
+
+  async function answerQuestion(questionText) {
+    for (const [pattern, answer] of QA_BANK) {
+      if (pattern.test(questionText)) return answer;
+    }
+    const contextText = CV.profileContext || JSON.stringify(CV);
+    const llmText = await callLLM(
+      `You are answering a job application chatbot question on my behalf. Answer in first person, 1-3 short natural sentences, plain text, no markdown, no invented projects. If the question expects a number, answer with just the number.\n\nCandidate Profile:\n${contextText}\n\nQuestion: ${questionText}`
+    );
+    return llmText || GENERIC_ANSWER;
   }
 
   // ======================= SELECTORS (edit here if Naukri changes) =======================
@@ -187,11 +211,11 @@
     appliedToast: /successfully applied|applied successfully|application sent|application submitted/i,
     alreadyAppliedToast: /you have already applied/i,
     // chatbot questionnaire drawer (appears after Apply on some jobs)
-    chatbot: '[class*="chatbot" i], [class*="_drawer" i][class*="chat" i]',
-    botMessage: '[class*="botMsg" i], [class*="bot-msg" i], [class*="message" i] span',
-    chatInput: 'div[contenteditable="true"], [class*="chatbot" i] textarea, [class*="chatbot" i] input[type="text"]',
-    chatSendText: /^send$|^save$|^submit$|^ok$|^done$/i,
-    chatOption: '[class*="chatbot" i] label, [class*="chip" i], [class*="radio" i] label, [class*="checkbox" i] label',
+    chatbot: '[class*="chatbot" i], [class*="_drawer" i][class*="chat" i], [class*="drawer" i]',
+    botMessage: '[class*="botMsg" i], [class*="bot-msg" i], [class*="message" i] span, [class*="bot" i] p',
+    chatInput: 'div[contenteditable="true"], [class*="chatbot" i] textarea, [class*="chatbot" i] input[type="text"], [class*="drawer" i] textarea, [class*="drawer" i] input[type="text"]',
+    chatSendText: /^(?:send|save|submit|next|continue|ok|done)$/i,
+    chatOption: 'label, [class*="chip" i], [role="radio"], [role="option"]',
     nextPageText: /^next$/i,
   };
 
@@ -205,42 +229,247 @@
   // and had to page past inventory it had never actually applied to.
   const SEEN_KEY = CONFIG.DRY_RUN ? 'seenDry' : 'seen';
   if (!Array.isArray(state[SEEN_KEY])) state[SEEN_KEY] = [];
+  if (!CONFIG.DRY_RUN && Array.isArray(__CFG.seen)) {
+    const merged = new Set([...state[SEEN_KEY], ...__CFG.seen]);
+    state[SEEN_KEY] = [...merged].slice(-2500);
+  }
   if (typeof state.applied !== 'number') state.applied = 0;
   const saveState = () => localStorage.setItem(STORE_KEY, JSON.stringify(state));
 
-  const titleOk = (t) => {
-    const lower = t.toLowerCase();
-    return CONFIG.TITLE_KEYWORDS.some((k) => lower.includes(k)) &&
-           !CONFIG.TITLE_BLOCKLIST.some((k) => lower.includes(k));
-  };
+  function matchesTargetRole(title) {
+    const normalized = title.toLowerCase().replace(/[‐‑‒–—]/g, '-');
+    const allowed = [
+      /\bsoftware\s+(?:developer|engineer)\b/,
+      /\bfront(?:end|[\s-]+end)\s+developer\b/,
+      /\bfull[\s-]*stack\s+developer\b/,
+      /\bback(?:end|[\s-]+end)\s+developer\b/,
+      /\bgraduate\s+engineer\s+trainee\b/,
+      /\btrainee\s+(?:software\s+)?(?:developer|engineer)\b/,
+    ];
+    const excluded = /\b(?:senior|staff|principal|director|manager|lead|devops|qa|test|designer|sales|marketing|advocate)\b/;
+    return allowed.some((pattern) => pattern.test(normalized)) && !excluded.test(normalized);
+  }
+
+  function postedWithin24Hours(text) {
+    const posted = String(text || '').match(
+      /(?:^|[\r\n|•]|\bposted\b\s*:?\s*)(just now|today|(?:a few|few|a couple of|a|an)\s+(?:minutes?|mins?|hours?|hrs?)\s+ago|\d+(?:\.\d+)?\s*(?:minutes?|mins?|hours?|hrs?)\s+ago)\b/i,
+    );
+    if (!posted) return false;
+    if (/^(just now|today|(?:a few|few|a couple of|a|an)\s+(?:minutes?|mins?|hours?|hrs?)\s+ago)$/i.test(posted[1])) {
+      return true;
+    }
+
+    const age = posted[1].match(/(\d+(?:\.\d+)?)\s*(minutes?|mins?|hours?|hrs?)/i);
+    if (!age) return false;
+    const minutes = Number(age[1]) * (/hours?|hrs?/i.test(age[2]) ? 60 : 1);
+    return minutes < 24 * 60;
+  }
+
+  function experienceWithinTwoYears(text) {
+    const normalized = text.toLowerCase().replace(/[‐‑‒–—]/g, '-');
+
+    const range = normalized.match(
+      /\b(\d+(?:\.\d+)?)\s*(?:-|to)\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\b/i,
+    );
+    if (range) {
+      const minimum = Number(range[1]);
+      const maximum = Number(range[2]);
+      return minimum <= maximum && maximum <= 2;
+    }
+
+    const single = normalized.match(/\b(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\b/i);
+    if (single) return Number(single[1]) <= 2;
+
+    return /\b(?:freshers?|internship)\b/.test(normalized);
+  }
 
   // ======================= CHATBOT QUESTIONNAIRE (inside popup) =======================
-  async function handleChatbot(doc) {
-    const YES = /yes|willing|open to|agree|relocat|remote|immediat|i am able|i can|bengaluru|bangalore/i;
+  function pickChatOption(question, optionTexts, cv = CV) {
+    const q = String(question || '').toLowerCase();
+    const norm = (s) => String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9+#.\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    const normOpts = optionTexts.map(norm);
+    const findIdx = (re) => optionTexts.findIndex((o, i) => re.test(o) || re.test(normOpts[i]));
 
+    // 1. Branch / Specialization / Stream
+    const looksLikeBranch = /branch|stream|speciali[sz]ation|department|discipline|major|field of study|subject/i.test(q) ||
+      optionTexts.some((t) => /computer science|mechanical|civil|electrical|electronics/i.test(t));
+    if (looksLikeBranch) {
+      const branchNorm = norm(cv.branch || 'Computer Science and Engineering');
+      let idx = normOpts.findIndex((o) => branchNorm && (o === branchNorm || o.includes(branchNorm)));
+      if (idx >= 0) return idx;
+      if (!cv.branch || /computer|cse|\bcs\b/i.test(branchNorm)) {
+        idx = findIdx(/\bcomputer\s+science(?:\s+and\s+engineering|\s*&\s*engineering)?\b|\bcse\b/i);
+        if (idx >= 0) return idx;
+        idx = findIdx(/\bcomputer\s+engineering\b|\binformation\s+technology\b|\bsoftware\s+engineering\b/i);
+        if (idx >= 0) return idx;
+      }
+    }
+
+    // 2. Degree / Qualification / Education
+    if (/degree|qualification|education|course|graduation/i.test(q)) {
+      const edu = norm(cv.education);
+      if (/\bb\s*tech\b|\bbtech\b|\bbachelor\b/.test(edu)) {
+        const idx = findIdx(/\bb\.?\s*tech\b|\bb\.?\s*e\b|bachelor\s+of\s+(?:technology|engineering)/i);
+        if (idx >= 0) return idx;
+      }
+    }
+
+    // 3. Notice period / Joining availability
+    if (/notice|join|start|available|how soon/i.test(q)) {
+      const days = (String(cv.noticePeriod || '').match(/\d+/) || [])[0];
+      if (days === '0' || /immediate/i.test(cv.noticePeriod || '')) {
+        const idx = findIdx(/\bimmediate\b|\b0\s*days?\b|less than 15|\b0\s*-\s*15\b|15 days or less|serving notice/i);
+        if (idx >= 0) return idx;
+      } else if (days) {
+        const idx = findIdx(new RegExp(`\\b${days}\\b`, 'i'));
+        if (idx >= 0) return idx;
+      }
+    }
+
+    // 4. Experience (numeric / range options)
+    if (/years?|experience/i.test(q) && !/^(?:yes|no)$/i.test(optionTexts[0] || '')) {
+      const yrs = Number(cv.yearsNumber || 0);
+      if (yrs === 0) {
+        const idx = findIdx(/\bfresher\b|\b0\b|0\s*-\s*\d|less than 1/i);
+        if (idx >= 0) return idx;
+      } else {
+        const idx = findIdx(new RegExp(`\\b${yrs}\\b`, 'i'));
+        if (idx >= 0) return idx;
+      }
+    }
+
+    // 5. Gender
+    if (/gender|\bsex\b/i.test(q) && cv.gender) {
+      const g = cv.gender.trim().toLowerCase();
+      if (g === 'female') {
+        const idx = findIdx(/\bfemale\b/i);
+        if (idx >= 0) return idx;
+      } else if (g === 'male') {
+        const idx = optionTexts.findIndex((o) => /\bmale\b/i.test(o) && !/female/i.test(o));
+        if (idx >= 0) return idx;
+      } else {
+        const idx = normOpts.findIndex((o) => o.includes(norm(g)));
+        if (idx >= 0) return idx;
+      }
+    }
+
+    // 6. Location / City (when options are cities rather than Yes/No)
+    const cityRaw = (cv.location || '').split(',')[0].trim();
+    if (cityRaw && !/^(?:yes|no)$/i.test(optionTexts[0] || '')) {
+      const cityPattern = /^bengal/i.test(cityRaw)
+        ? /\bbengaluru\b|\bbangalore\b|\bbengalore\b/i
+        : new RegExp(`\\b${cityRaw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+      const idx = findIdx(cityPattern);
+      if (idx >= 0) return idx;
+    }
+
+    // 7. Generic YES / willing / open-to options
+    const YES = /\b(?:yes|willing|open to|agree|relocat|remote|immediat|i am able|i can)\b/i;
+    const yesIdx = findIdx(YES);
+    if (yesIdx >= 0) return yesIdx;
+
+    return -1;
+  }
+
+  function resolveChatScope(doc, drawer) {
+    let cur = drawer;
+    for (let i = 0; i < 4 && cur && cur.parentElement && cur.parentElement !== doc.body; i++) {
+      const p = cur.parentElement;
+      if (p.querySelector('#apply-button, .jd-header-comp-name')) break;
+      if (/[class*="drawer" i]|[class*="chatbot" i]|[role="dialog"]/i.test(p.className + ' ' + (p.getAttribute('role') || '')) ||
+        findButtonByText(p, SELECTORS.chatSendText)) {
+        cur = p;
+      } else {
+        break;
+      }
+    }
+    return cur;
+  }
+
+  function findChatSendButton(doc, scope) {
+    const isSendEl = (el) => {
+      if (!visible(el)) return false;
+      const t = (el.value || el.textContent || '').replace(/\s+/g, ' ').trim();
+      return t.length > 0 && t.length < 40 && SELECTORS.chatSendText.test(t);
+    };
+    const candidates = [...scope.querySelectorAll('button, a, [role="button"], [type="submit"], [class*="send" i], [class*="save" i], [class*="submit" i], [class*="btn" i], span, div')];
+    const inScope = candidates.find((el) => isSendEl(el) && (el.matches('button, a, [role="button"], [type="submit"]') || el.children.length === 0));
+    if (inScope) return inScope;
+
+    // Fallback: fixed footer docked on the right side of the viewport (avoids the job-header bookmark "Save" on the left)
+    const minLeft = (doc.defaultView?.innerWidth || 1000) * 0.45;
+    return [...doc.querySelectorAll('button, [role="button"], [class*="send" i], [class*="save" i]')]
+      .find((el) => isSendEl(el) && el.getBoundingClientRect().left >= minLeft) || null;
+  }
+
+  async function handleChatbot(doc) {
     for (let turn = 0; turn < 15; turn++) {
       await sleep(2500);
-      const drawer = doc.querySelector(SELECTORS.chatbot);
-      if (!drawer || !visible(drawer)) return true;    // chatbot gone → done
+      const drawer = [...doc.querySelectorAll(SELECTORS.chatbot)].find(visible);
+      if (!drawer) return true;    // chatbot gone → done
+      const chatScope = resolveChatScope(doc, drawer);
 
       // Latest bot question = last non-empty bot message in the drawer
-      const msgs = [...drawer.querySelectorAll(SELECTORS.botMessage)]
+      const msgs = [...chatScope.querySelectorAll(SELECTORS.botMessage)]
         .map((m) => m.textContent.trim()).filter(Boolean);
-      const question = msgs[msgs.length - 1] || drawer.textContent.trim().slice(0, 200);
+      const question = msgs[msgs.length - 1] || chatScope.textContent.trim().slice(0, 200);
       log(`  🤖 Q: "${question.slice(0, 80)}"`);
 
-      // 1. Option chips / radios / checkboxes → pick the YES-style one, else the first
-      const options = [...drawer.querySelectorAll(SELECTORS.chatOption)].filter(visible)
-        .filter((o) => o.textContent.trim().length > 0 && o.textContent.trim().length < 60);
+      // 1. Option chips / radios / checkboxes / select → match CV/branch/YES across all options
+      const rawOptions = [...chatScope.querySelectorAll(SELECTORS.chatOption)].filter(visible)
+        .filter((o) => {
+          const t = o.textContent.trim();
+          return t.length > 0 && t.length < 120 && !SELECTORS.chatSendText.test(t);
+        });
+      // Deduplicate nested elements that share the same option text
+      const seenOptText = new Set();
+      const options = rawOptions.filter((o) => {
+        const t = o.textContent.replace(/\s+/g, ' ').trim();
+        if (seenOptText.has(t)) return false;
+        seenOptText.add(t);
+        return true;
+      });
+      const selectEl = !options.length ? [...chatScope.querySelectorAll('select')].find(visible) : null;
+
       if (options.length) {
-        const pick = options.find((o) => YES.test(o.textContent)) || options[0];
+        const optionTexts = options.map((o) => o.textContent.replace(/\s+/g, ' ').trim());
+        let idx = pickChatOption(question, optionTexts, CV);
+        if (idx < 0 && typeof window !== 'undefined' && typeof window.__aaPickOption === 'function') {
+          idx = await window.__aaPickOption({ question, options: optionTexts }).catch(() => -1);
+          if (idx === -2) { log('  🚫 chatbot dealbreaker detected — stopping.'); return false; }
+        }
+        if (idx < 0 && (CONFIG.groqKey || CONFIG.geminiKey || typeof window.__aaAskLLM === 'function')) {
+          const choice = await callLLM(
+            `Pick the single best matching option for this job application question based ONLY on my profile. Reply ONLY with the exact option text, nothing else.\n\nCandidate:\n${CV.profileContext || JSON.stringify(CV)}\n\nQuestion: ${question}\nOptions:\n${optionTexts.map((t, i) => `${i + 1}. ${t}`).join('\n')}`
+          );
+          if (choice) {
+            idx = optionTexts.findIndex((t) => choice.toLowerCase().includes(t.toLowerCase()));
+          }
+        }
+        const pick = options[idx >= 0 ? idx : 0];
+        pick.scrollIntoView({ block: 'center', inline: 'nearest' });
         pick.click();
-        log(`  ☑ picked option: "${pick.textContent.trim().slice(0, 50)}"`);
+        log(`  ☑ picked option: "${pick.textContent.replace(/\s+/g, ' ').trim().slice(0, 50)}"`);
+      } else if (selectEl) {
+        const optEls = [...selectEl.options].filter((o) => o.value && !/^select|^choose|^--/i.test(o.text.trim()));
+        if (optEls.length) {
+          const optTexts = optEls.map((o) => o.text.trim());
+          let idx = pickChatOption(question, optTexts, CV);
+          if (idx < 0 && typeof window !== 'undefined' && typeof window.__aaPickOption === 'function') {
+            idx = await window.__aaPickOption({ question, options: optTexts }).catch(() => -1);
+            if (idx === -2) { log('  🚫 chatbot dealbreaker detected — stopping.'); return false; }
+          }
+          const chosen = optEls[idx >= 0 ? idx : 0];
+          selectEl.value = chosen.value;
+          selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+          log(`  ☑ selected dropdown: "${chosen.text.trim().slice(0, 50)}"`);
+        }
       } else {
         // 2. Free-text answer into the contenteditable / input
-        const input = [...drawer.querySelectorAll(SELECTORS.chatInput)].filter(visible).pop();
+        const input = [...chatScope.querySelectorAll(SELECTORS.chatInput)].filter(visible).pop();
         if (!input) { log('  ⚠ chatbot: no options and no input found — finish it manually.'); return false; }
         const answer = await answerQuestion(question);
+        input.scrollIntoView({ block: 'center', inline: 'nearest' });
         if (input.isContentEditable) {
           // execCommand performs a real edit, so the browser fires a trusted
           // input event; setting .textContent left the framework's state empty.
@@ -250,20 +479,22 @@
           await typeLikeHuman(doc, String(answer));
         } else {
           const proto = input.tagName === 'TEXTAREA' ? doc.defaultView.HTMLTextAreaElement.prototype
-                                                     : doc.defaultView.HTMLInputElement.prototype;
+            : doc.defaultView.HTMLInputElement.prototype;
           Object.getOwnPropertyDescriptor(proto, 'value').set.call(input, answer);
           input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
         }
         log(`  ✍ A: "${String(answer).slice(0, 60)}"`);
       }
 
       await sleep(800);
-      const send = findButtonByText(drawer, SELECTORS.chatSendText) ||
-                   drawer.querySelector('[class*="send" i]');
-      if (send) send.click();
-      else {
+      const send = await waitFor(() => findChatSendButton(doc, chatScope), 2000, 200);
+      if (send) {
+        send.scrollIntoView({ block: 'center', inline: 'nearest' });
+        send.click();
+      } else {
         // some inputs submit on Enter
-        const input = [...drawer.querySelectorAll(SELECTORS.chatInput)].filter(visible).pop();
+        const input = [...chatScope.querySelectorAll(SELECTORS.chatInput)].filter(visible).pop();
         input?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
       }
     }
@@ -279,16 +510,45 @@
       if (!doc || doc.readyState !== 'complete') return null;
       if (findButtonByText(doc, SELECTORS.externalApplyText)) return 'external';
       const btn = findButtonByText(doc, SELECTORS.applyButtonText) ||
-                  doc.querySelector('#apply-button, button[id*="apply" i]');
+        doc.querySelector('#apply-button, button[id*="apply" i]');
       if (btn && SELECTORS.alreadyAppliedText.test(btn.textContent.trim())) return 'applied';
       return btn;
     }, 15000);
 
     if (!applyBtn) { log('  ⚠ no Apply button found — skipping.'); return false; }
-    // In-page JS can't follow the handoff to the employer's domain (cross-origin),
-    // so hand the job to the Node runner, which applies on the company site itself.
-    if (applyBtn === 'external') { log(`  🔗 EXTERNAL | ${job.title} | ${job.href}`); return 'external'; }
+    if (applyBtn === 'external') {
+      log(`  ⏭ Skipping external company-site job: ${job.title}`);
+      return 'external-skipped';
+    }
     if (applyBtn === 'applied') { log('  already applied — skipping.'); return false; }
+
+    const lateExternalButton = await waitFor(() => {
+      const doc = popup.document;
+      return doc && findButtonByText(doc, SELECTORS.externalApplyText);
+    }, 2000);
+    if (lateExternalButton) {
+      log(`  ⏭ Skipping external company-site job: ${job.title}`);
+      return 'external-skipped';
+    }
+
+    // Read the JD naturally before deciding to apply
+    try {
+      const pWin = popup;
+      for (const frac of [0.25, 0.55, 0.2]) {
+        pWin.scrollTo({ top: Math.floor((pWin.document.body.scrollHeight || 1200) * frac), behavior: 'smooth' });
+        await sleep(1600 + Math.random() * 1800);
+      }
+      if (typeof window !== 'undefined' && typeof window.__aaScoreJob === 'function') {
+        const d = popup.document;
+        const jdText = (d.querySelector('[class*="job-desc" i], .dang-inner-html, main')?.innerText || d.body?.innerText || '').slice(0, 2200);
+        const fit = await window.__aaScoreJob({ title: job.title, company: '', jdText, site: 'naukri' }).catch(() => null);
+        if (fit && !fit.apply) {
+          log(`  ⏭ JD fit skip (${fit.score}/10): ${fit.reason}`);
+          return false;
+        }
+        if (fit && fit.reason) log(`  ✔ JD fit ok (${fit.score}/10: ${fit.reason})`);
+      }
+    } catch (e) { /* keep going if popup navigated */ }
 
     if (CONFIG.DRY_RUN) {
       log(`  🔍 DRY_RUN — would click: "${applyBtn.textContent.trim()}". Set DRY_RUN=false to apply for real.`);
@@ -345,16 +605,10 @@
       // apply. Dump what the page actually said so the regex can be calibrated
       // instead of guessing again.
       const d = doc();
-      // An external job can render a generic "Apply" before its real
-      // "Apply on company site" control exists, so the pre-click external check
-      // sometimes passes too early and we click the wrong button. Re-check now:
-      // if the page is in fact external, hand it to the runner's external queue
-      // (which applies on the employer's own site) instead of burning it as an
-      // unexplained failure. Observed live on fafadia-tech, whose calibration dump
-      // read: visible buttons ["2","Save","Apply on company site"].
+      // Some job pages render the external-apply control after a generic Apply button.
       if (d && findButtonByText(d, SELECTORS.externalApplyText)) {
-        log(`  🔗 EXTERNAL | ${job.title} | ${job.href}`);
-        return 'external';
+        log(`  ⏭ External company-site job detected; skipping: ${job.title}`);
+        return 'external-skipped';
       }
       const btns = d && d.body ? [...d.querySelectorAll('button')].filter(visible)
         .map((b) => b.textContent.trim()).filter(Boolean).slice(0, 8) : [];
@@ -382,28 +636,41 @@
     return false;
   };
   if (!(await waitForCards())) {
-    log('No job cards rendered after 30s — search page may have changed or been blocked.');
+    log('DOM_HEALTH: No job cards rendered after 30s — search page may have changed or been blocked.');
     return;
   }
 
-  const popup = window.open('about:blank', 'naukriApplyPopup', 'width=1250,height=900');
+  const popW = Math.min(1200, Math.max(850, (screen.availWidth || 1280) - 40));
+  const popH = Math.min(760, Math.max(580, (screen.availHeight || 720) - 40));
+  const popup = window.open('about:blank', 'naukriApplyPopup', `width=${popW},height=${popH},left=20,top=20`);
   if (!popup) {
     log('🚫 POPUP BLOCKED. Allow popups for naukri.com (address-bar icon → Always allow), then paste again.');
     return;
   }
 
-  let extQueued = 0;
-  while (state.applied < CONFIG.MAX_APPLICATIONS) {
+  const runTarget = typeof __CFG.remaining === 'number' ? __CFG.remaining : CONFIG.MAX_APPLICATIONS;
+  let runApplied = 0;
+
+  while ((typeof __CFG.remaining === 'number' ? runApplied < runTarget : state.applied < CONFIG.MAX_APPLICATIONS)) {
     const cards = [...document.querySelectorAll(SELECTORS.jobCards)].filter(visible);
     let job = null;
 
-    let nSeen = 0, nFiltered = 0;
+    let nSeen = 0, nFiltered = 0, nAgeFiltered = 0, nExperienceFiltered = 0;
     for (const card of cards) {
       const link = card.querySelector(SELECTORS.jobTitleLink);
       if (!link) continue;
       const title = link.textContent.replace(/\s+/g, ' ').trim();
-      if (state[SEEN_KEY].includes(link.href)) { nSeen++; continue; }
-      if (!titleOk(title)) { nFiltered++; continue; }
+      const cleanHref = link.href.split('?')[0];
+      if (state[SEEN_KEY].includes(link.href) || state[SEEN_KEY].includes(cleanHref)) { nSeen++; continue; }
+      if (!postedWithin24Hours(card.innerText || card.textContent || '')) {
+        nAgeFiltered++;
+        continue;
+      }
+      if (!experienceWithinTwoYears(card.innerText || card.textContent || '')) {
+        nExperienceFiltered++;
+        continue;
+      }
+      if (!matchesTargetRole(title)) { nFiltered++; continue; }
       job = { href: link.href, title, card };
       break;
     }
@@ -414,7 +681,7 @@
       // Split the two very different reasons for "nothing to do here": jobs already
       // visited on an earlier run vs jobs the title filter rejected. Reporting a
       // combined "0 match" made an exhausted page look like a broken filter.
-      log(`(this page: ${cards.length} cards — ${nSeen} already seen, ${nFiltered} filtered out; sample: ${sample})`);
+      log(`(this page: ${cards.length} cards — ${nSeen} already seen, ${nAgeFiltered} older/unknown age, ${nExperienceFiltered} over 2 years/unknown experience, ${nFiltered} title-filtered; sample: ${sample})`);
       const nextBtn = findButtonByText(document, SELECTORS.nextPageText);
       if (nextBtn) {
         log('🌐 Next results page — the page will reload. PASTE THE SCRIPT AGAIN when it loads.');
@@ -426,30 +693,22 @@
       break;
     }
 
+    const company = (job.card.querySelector('a.comp-name, [class*="comp-name" i]')?.textContent || '').replace(/\s+/g, ' ').trim();
+    const salary = (job.card.querySelector('[class*="sal" i], [title*="PA" i], [title*="Lacs" i]')?.textContent || '').replace(/\s+/g, ' ').trim();
     state[SEEN_KEY].push(job.href);
     saveState();
-    log(`▶ Applying: ${job.title} | ${job.href}`);
+    log(`▶ Applying: ${job.title}${company ? ' @ ' + company : ''} | ${job.href}${salary ? ' | ' + salary : ''}`);
     job.card.scrollIntoView({ block: 'center' });
 
     const ok = await applyInPopup(popup, job);
     // Strictly true: 'external' is truthy and must not be counted as an application.
     if (ok === true && !CONFIG.DRY_RUN) {
+      runApplied++;
       state.applied++;
       saveState();
-      log(`  progress: ${state.applied}/${CONFIG.MAX_APPLICATIONS}`);
-    }
-    if (ok === 'external') {
-      extQueued++;
-      // The runner applies on the employer's own site, but it can only do that while
-      // this script is idle: its queue drains under !anyBusy, and applyExternal waits
-      // for the next context 'page' event, which would otherwise capture the job popup
-      // this script drives. Most naukri developer listings are external, so a loop that
-      // runs to MAX_APPLICATIONS keeps the script busy and the queue never drains at
-      // all. Hand control back after a small batch instead.
-      if (extQueued >= CONFIG.EXTERNAL_BATCH) {
-        log(`↩ queued ${extQueued} external jobs — yielding so the runner can apply to them.`);
-        break;
-      }
+      log(`  progress: ${typeof __CFG.remaining === 'number' ? runApplied : state.applied}/${runTarget}`);
+    } else if (ok === true && CONFIG.DRY_RUN) {
+      runApplied++;
     }
     await humanDelay();
   }

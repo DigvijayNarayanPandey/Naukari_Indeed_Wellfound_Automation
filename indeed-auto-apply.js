@@ -45,6 +45,9 @@
     MIN_DELAY_MS: 8000,        // wait between actions (randomized between min/max)
     MAX_DELAY_MS: 20000,
     geminiKey: __CFG.geminiKey || '',   // optional: Gemini API key for unmatched questions
+    geminiModel: __CFG.geminiModel || 'gemini-3.8-flash',
+    groqKey: __CFG.groqKey || '',
+    groqModel: __CFG.groqModel || 'openai/gpt-oss-120b',
 
     // Job titles to apply to (case-insensitive substring match on the job title)
     TITLE_KEYWORDS: [
@@ -56,14 +59,16 @@
       'react', 'node', 'javascript', 'js developer', 'js engineer',
       'typescript', 'python', 'mobile',
       'react native', 'sde', 'member of technical staff',
+      'graduate engineer trainee', 'trainee software', 'trainee developer', 'trainee engineer',
     ],
     // Skip jobs whose title contains any of these
     TITLE_BLOCKLIST: [
       // 'ai trainer' gig postings (DataAnnotation etc.): their apply wizard hangs at a
       // never-resolving spinner, so they burn time without ever submitting
       'trainer', 'annotation',
-      'senior', 'sr.', 'sr ', 'principal', 'director', 'manager', 'lead', 'devops',
-      'data engineer', 'qa', 'test', 'intern', 'designer', 'sales', 'marketing',
+      'senior', 'sr.', 'sr ', 'staff', 'principal', 'director', 'manager', 'lead', 'architect', 'head of', 'vp', 'chief',
+      'sde-2', 'sde 2', 'sde-3', 'sde 3', 'mid-level', 'mid level', 'devops',
+      'data engineer', 'qa', 'test', 'designer', 'sales', 'marketing',
       '.net', 'c#', 'php', 'ruby', 'golang', 'ios', 'android native', 'flutter',
     ],
   };
@@ -82,7 +87,7 @@
     [/job ?title|designation|current (role|position)/i, CV.currentRole.split(' at ')[0] || CV.currentRole],
     [/^company\b|company name|current (company|employer)|organi[sz]ation/i, CV.company],
     [/years? of (work |professional )?experience|how (long|many years)/i,
-      `1`], // Indeed experience questions are usually numeric inputs; text fallback below
+      CV.yearsNumber || '1'], // Indeed experience questions are usually numeric inputs; text fallback below
     [/notice period|when can you (start|join)|start date|joining/i, CV.startDate],
     [/current .{0,15}(ctc|salary|compensation)/i, CV.currentSalary],
     [/(expected|desired) .{0,15}(ctc|salary|compensation|pay)|salary expectation/i, CV.expectedSalary],
@@ -97,17 +102,19 @@
     [/where are you (based|located)|current location|city|address/i, CV.location],
     [/linkedin|github|portfolio|website|link/i, CV.links],
     [/why (do you want|are you interested|this role|this company|us|join)/i,
-      `I ship production features end to end. ${CV.highlights[0] || ''}. This role matches my stack directly, and I want to keep building products with real ownership.`],
+      `I build full-stack web apps with ${CV.skills.split(',').slice(0, 6).join(', ').trim()}, and I'm looking to ship real product features with an engineering team.`],
     [/tell (us|me) about yourself|introduce yourself|about you|summary/i,
-      `I'm ${CV.name}, ${CV.currentRole}. ${CV.highlights[0] || ''}. Previously: ${CV.highlights[2] || ''}. ${CV.highlights[3] || ''}.`],
+      `I'm ${CV.name}, a ${CV.education} graduate with ${CV.yearsOfExperience || 'internship experience'} working across ${CV.skills.split(',').slice(0, 6).join(', ').trim()}.`],
     [/(biggest|proudest|favorite) (project|achievement|accomplishment)|worked on/i,
-      `${CV.highlights[0] || ''}. I owned it end to end, from architecture through deployment and CI/CD.`],
+      `I've built full-stack projects using ${CV.skills.split(',').slice(0, 6).join(', ').trim()} and ${CV.highlights[2] || CV.highlights[0] || 'owned features end to end'}.`],
     [/react|frontend|front-end/i,
-      `Strong frontend experience: React.js, Next.js, Redux, TypeScript and Tailwind CSS, plus React Native for cross-platform mobile apps.`],
+      `I build responsive frontends with React.js, JavaScript, and TypeScript, connecting cleanly to REST APIs.`],
     [/node|backend|back-end|api/i,
-      `I build production backends daily: Node.js/Express and Python/FastAPI, REST + GraphQL, WebSockets, MongoDB/PostgreSQL/Redis, on cloud with Docker and CI/CD.`],
+      `I build backends with Node.js, Express.js, Python/FastAPI, and Spring Boot, backed by MongoDB and PostgreSQL with Docker and CI/CD.`],
     [/\b(ai|llm|ml|machine learning|genai|langchain)\b/i,
-      `AI is a core focus: production GenAI agents, RAG pipelines, prompt engineering, tool calling, MCP and multi-agent systems.`],
+      `I work with Python, FastAPI, and LLM APIs to integrate AI features into full-stack web applications.`],
+    [/branch|stream|speciali[sz]ation|department|discipline|major/i, CV.branch || CV.education],
+    [/cgpa|gpa|percentage|score|marks/i, CV.cgpa || '8.23'],
     [/education|degree|university|college|qualification/i, CV.education],
     [/phone|contact number|mobile/i, CV.phone],
     [/e-?mail/i, CV.email],
@@ -120,14 +127,16 @@
 
   // ============== COVER LETTER (Indeed sometimes has an optional cover-letter step) ==============
   function coverLetter(company, title) {
-    const role = CV.currentRole.split(' at ')[0] || 'a developer';
+    const isFresher = !CV.currentRole || /^fresher$/i.test(CV.currentRole.trim());
+    const role = isFresher
+      ? `a ${CV.education || 'Computer Science'} graduate with ${CV.yearsOfExperience || 'internship experience'}`
+      : (CV.currentRole.split(' at ')[0] || 'a developer');
+    const topSkills = CV.skills.split(',').slice(0, 6).map((s) => s.trim()).filter(Boolean).join(', ');
     return `Hi ${company ? company + ' team' : 'there'},
 
-I'm ${CV.name}, ${role}, and the ${title || 'open engineering'} role is exactly the kind of work I do every day. ${CV.highlights[0] || ''}${CV.highlights[1] ? '. ' + CV.highlights[1] : ''}.
+I'm ${CV.name}, ${role}, and the ${title || 'open engineering'} role is right in line with the stack I work in (${topSkills}).
 
-${[CV.highlights[3], CV.highlights[4]].filter(Boolean).join('. ')}.
-
-I move fast, own features end to end, and I'd love to bring that to ${company || 'your team'}. Happy to chat anytime.
+I enjoy owning features end to end, learning fast, and shipping clean code. Happy to chat anytime.
 
 Best,
 ${CV.name}
@@ -149,6 +158,23 @@ ${CV.email} | ${CV.phone}`;
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
+  async function typeHuman(el, value) {
+    const str = String(value || '');
+    if (el.tagName === 'SELECT' || str.length <= 20) {
+      setValue(el, str);
+      await sleep(250 + Math.random() * 350);
+      return;
+    }
+    el.focus();
+    let i = 0;
+    while (i < str.length) {
+      const step = 6 + Math.floor(Math.random() * 10);
+      i = Math.min(str.length, i + step);
+      setValue(el, str.slice(0, i));
+      await sleep(25 + Math.random() * 55);
+    }
+  }
+
   function labelTextOf(el) {
     return (
       el.closest('label')?.textContent ||
@@ -162,7 +188,7 @@ ${CV.email} | ${CV.phone}`;
   }
 
   function visible(el) {
-    return el && el.offsetParent !== null && !el.disabled;
+    return el && el.getClientRects().length > 0 && !el.disabled;
   }
 
   function findButtonByText(root, regex) {
@@ -180,20 +206,38 @@ ${CV.email} | ${CV.phone}`;
     return null;
   }
 
-  async function answerQuestion(questionText) {
-    for (const [pattern, answer] of QA_BANK) {
-      if (pattern.test(questionText)) return answer;
+  async function callLLM(prompt) {
+    if (typeof window !== 'undefined' && typeof window.__aaAskLLM === 'function') {
+      try {
+        const text = await window.__aaAskLLM(prompt);
+        if (text) return text;
+      } catch (e) {
+        log('Runner LLM call failed:', e.message);
+      }
+    }
+    if (CONFIG.groqKey) {
+      try {
+        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${CONFIG.groqKey}` },
+          body: JSON.stringify({ model: CONFIG.groqModel || 'openai/gpt-oss-120b', messages: [{ role: 'user', content: prompt }], temperature: 0.3 }),
+        });
+        const data = await res.json();
+        const text = data?.choices?.[0]?.message?.content?.trim();
+        if (text) return text;
+      } catch (e) {
+        log('Groq call failed:', e.message);
+      }
     }
     if (CONFIG.geminiKey) {
       try {
         const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${CONFIG.geminiKey}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${CONFIG.geminiModel || 'gemini-3.8-flash'}:generateContent?key=${CONFIG.geminiKey}`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              contents: [{ parts: [{ text:
-                `You are answering a job application question on my behalf. Answer in first person, 2-4 sentences, professional, no markdown. If the question expects a number, answer with just the number.\n\nMy CV:\n${JSON.stringify(CV)}\n\nQuestion: ${questionText}` }] }],
+              contents: [{ parts: [{ text: prompt }] }],
             }),
           }
         );
@@ -201,10 +245,36 @@ ${CV.email} | ${CV.phone}`;
         const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
         if (text) return text;
       } catch (e) {
-        log('Gemini call failed, using generic answer:', e.message);
+        log('Gemini call failed:', e.message);
       }
     }
-    return GENERIC_ANSWER;
+    return '';
+  }
+
+  async function answerCoverLetter(company, title) {
+    const hasLLM = CONFIG.groqKey || CONFIG.geminiKey || (typeof window !== 'undefined' && typeof window.__aaAskLLM === 'function');
+    if (hasLLM) {
+      const prompt = `Write a short, natural, human-sounding note (3-4 sentences, under 85 words) for an application to "${title || 'Software Developer'}"${company ? ' at ' + company : ''}.
+
+Rules:
+- Plain conversational text only, no markdown, no em-dashes, no AI clichés ("thrilled", "aligns seamlessly", "testament").
+- Mention only facts, skills, internship experience, and projects actually listed in the candidate profile below; NEVER invent details.
+
+Candidate profile:
+${CV.profileContext || JSON.stringify(CV)}`;
+      const reply = await callLLM(prompt);
+      if (reply) return reply;
+    }
+    return coverLetter(company, title);
+  }
+
+  async function answerQuestion(questionText) {
+    for (const [pattern, answer] of QA_BANK) {
+      if (pattern.test(questionText)) return answer;
+    }
+    const prompt = `You are answering a job application question on my behalf in 2-3 short, natural sentences (plain text, no markdown, no invented projects). If the question expects a number, answer with just the number.\n\nCandidate Profile:\n${CV.profileContext || JSON.stringify(CV)}\n\nQuestion: ${questionText}`;
+    const llmText = await callLLM(prompt);
+    return llmText || GENERIC_ANSWER;
   }
 
   // ======================= SELECTORS (edit here if Indeed changes) =======================
@@ -231,12 +301,17 @@ ${CV.email} | ${CV.phone}`;
   // Tampermonkey userscript with GM_setValue would unify them if this ever matters.
   const STORE_KEY = 'autoApply';
   const state = JSON.parse(localStorage.getItem(STORE_KEY) || '{"seen":[],"submitted":0}');
+  if (!CONFIG.DRY_RUN && Array.isArray(__CFG.seen)) {
+    const merged = new Set([...(state.seen || []), ...__CFG.seen]);
+    state.seen = [...merged].slice(-2500);
+  }
   const saveState = () => localStorage.setItem(STORE_KEY, JSON.stringify(state));
 
   const titleOk = (t) => {
     const lower = t.toLowerCase();
     return CONFIG.TITLE_KEYWORDS.some((k) => lower.includes(k)) &&
-           !CONFIG.TITLE_BLOCKLIST.some((k) => lower.includes(k));
+           !CONFIG.TITLE_BLOCKLIST.some((k) => lower.includes(k)) &&
+           !/\b(?:ii|iii|iv)\b/.test(lower);
   };
 
   // ======================= MODE 1: SEARCH RESULTS PAGE =======================
@@ -255,8 +330,10 @@ ${CV.email} | ${CV.phone}`;
         if (!link) continue;
         const title = link.textContent.replace(/\s+/g, ' ').trim();
         const jk = link.getAttribute('data-jk') || (link.href.match(/jk=([a-f0-9]+)/i) || [])[1] || link.href;
-        if (state.seen.includes(jk)) continue;
+        if (state.seen.includes(jk) || state.seen.includes('jk:' + jk)) continue;
         if (!titleOk(title)) continue;
+        const exp = card.textContent.match(/\b(\d+)\s*\+?\s*(?:[-–—]|to\s*)?\s*\d*\s*(?:years?|yrs?)\b/i);
+        if (exp && Number(exp[1]) > 2) continue;
         if (!SELECTORS.easilyApplyBadge.test(card.textContent)) continue;   // external-site jobs: skip
         if (SELECTORS.alreadyApplied.test(card.textContent.trim())) continue;
         next = { card, link, title, jk };
@@ -266,7 +343,7 @@ ${CV.email} | ${CV.phone}`;
       if (!next) {
         const sample = cards.slice(0, 3).map((c) =>
           `"${(c.querySelector(SELECTORS.jobTitleLink)?.textContent || '?').trim().slice(0, 40)}"`).join(', ');
-        log(`(this page: ${cards.length} cards, 0 match — sample: ${sample})`);
+        log((!cards.length ? 'DOM_HEALTH: ' : '') + `(this page: ${cards.length} cards, 0 match — sample: ${sample})`);
         const nextBtn = document.querySelector(SELECTORS.nextPage);
         if (nextBtn && visible(nextBtn)) {
           log('🌐 Next results page… (Indeed paginates with a full page load — PASTE THE SCRIPT AGAIN when it loads)');
@@ -284,6 +361,21 @@ ${CV.email} | ${CV.phone}`;
       await sleep(800);
       next.link.click();                              // opens right-hand detail pane (same page)
       await sleep(3000);
+
+      // Human-like JD scroll + AI fit check before opening smartapply
+      const jdPane = document.querySelector('#jobDescriptionText');
+      if (jdPane) {
+        jdPane.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        await sleep(2500 + Math.random() * 2500);
+        if (typeof window !== 'undefined' && typeof window.__aaScoreJob === 'function') {
+          const fit = await window.__aaScoreJob({ title: next.title, company: '', jdText: jdPane.innerText.slice(0, 2200), site: 'indeed' }).catch(() => null);
+          if (fit && !fit.apply) {
+            log(`  ⏭ JD fit skip (${fit.score}/10): ${fit.reason}`);
+            continue;
+          }
+          if (fit && fit.reason) log(`  ✔ JD fit ok (${fit.score}/10: ${fit.reason})`);
+        }
+      }
 
       const applyBtn = await waitFor(() =>
         document.querySelector(SELECTORS.applyButton) ||
@@ -316,16 +408,17 @@ ${CV.email} | ${CV.phone}`;
       await sleep(800);
     }
 
-    // Textareas: cover letter box gets the letter, question boxes get QA answers
+    // Textareas: cover letter box gets the tailored letter, question boxes get QA answers
     for (const ta of [...scope.querySelectorAll('textarea')].filter(visible)) {
       if (ta.value.trim()) continue;
       const label = labelTextOf(ta);
       const answer = /cover letter|message to|why.*hire|anything else/i.test(label)
-        ? coverLetter('', document.title.split(' - ')[0])
+        ? await answerCoverLetter('', document.title.split(' - ')[0])
         : await answerQuestion(label);
       const taRequired = ta.required || ta.getAttribute('aria-required') === 'true' || /\*/.test(label);
       if (answer === GENERIC_ANSWER && !taRequired) { log(`  ⏭ optional unknown question skipped: "${label.slice(0, 50)}"`); continue; }
-      setValue(ta, answer);
+      await sleep(500 + Math.random() * 900);
+      await typeHuman(ta, answer);
       log(`  ✍ textarea: "${label.slice(0, 60)}"`);
     }
 
@@ -342,9 +435,11 @@ ${CV.email} | ${CV.phone}`;
       if (answer === GENERIC_ANSWER && !inRequired) { log(`  ⏭ optional unknown question skipped: "${label.slice(0, 50)}"`); continue; }
       if (input.type === 'number' || /years|salary|ctc|notice/i.test(label)) {
         const num = (answer.match(/\d+/) || ['1'])[0]; // numeric fields want a bare number
-        answer = /notice/i.test(label) ? '15' : num;
+        const noticeNum = ((CV.noticePeriod || '').match(/\d+/) || ['15'])[0];
+        answer = /notice/i.test(label) ? noticeNum : num;
       }
-      setValue(input, answer);
+      await sleep(400 + Math.random() * 800);
+      await typeHuman(input, answer);
       log(`  ✍ input: "${label.slice(0, 60)}" → "${String(answer).slice(0, 40)}"`);
     }
 
@@ -356,11 +451,21 @@ ${CV.email} | ${CV.phone}`;
       if (sel.value && !NO_PLACEHOLDER.test(sel.selectedOptions[0]?.text || '')) continue;
       const opts = [...sel.options].filter((o) => o.value && !NO_PLACEHOLDER.test(o.text.trim()));
       if (!opts.length) continue;
-      const pick = opts.find((o) => YES.test(o.text)) ||
-                   opts.find((o) => /bengaluru|bangalore|india/i.test(o.text)) ||
+      const selLabel = labelTextOf(sel);
+      let pick = null;
+      if (typeof window !== 'undefined' && typeof window.__aaPickOption === 'function') {
+        const idx = await window.__aaPickOption({ question: selLabel, options: opts.map((o) => o.text.trim()) }).catch(() => -1);
+        if (idx === -2) { log(`  🚫 dealbreaker select ("${selLabel.slice(0, 40)}") — aborting step`); return 'dealbreaker'; }
+        if (idx >= 0) pick = opts[idx];
+      }
+      const city = (CV.location || '').split(',')[0].trim().toLowerCase();
+      const cityRe = /^bengal/i.test(city) ? /bengaluru|bangalore|bengalore/i : (city ? new RegExp(city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null);
+      pick = pick || opts.find((o) => YES.test(o.text)) ||
+                   (cityRe && opts.find((o) => cityRe.test(o.text))) ||
+                   opts.find((o) => /india/i.test(o.text)) ||
                    opts[0];
       setValue(sel, pick.value);
-      log(`  ☑ select "${pick.text.trim()}" for "${labelTextOf(sel).slice(0, 50)}"`);
+      log(`  ☑ select "${pick.text.trim()}" for "${selLabel.slice(0, 50)}"`);
     }
 
     const radioGroups = {};
@@ -372,11 +477,19 @@ ${CV.email} | ${CV.phone}`;
       const groupCtx = (group[0].closest('fieldset')?.textContent || group.map((r) => labelTextOf(r)).join(' ')).slice(0, 200);
       let pick = null;
       if (/gender|^sex\b/i.test(groupCtx)) {
-        pick = group.find((r) => { const l = labelTextOf(r); return /male/i.test(l) && !/female/i.test(l); });
+        const g = (CV.gender || '').trim().toLowerCase();
+        if (g === 'female') pick = group.find((r) => /female/i.test(labelTextOf(r)));
+        else if (g === 'male') pick = group.find((r) => { const l = labelTextOf(r); return /\bmale\b/i.test(l) && !/female/i.test(l); });
+        else if (g) pick = group.find((r) => labelTextOf(r).toLowerCase().includes(g));
+        if (!pick) pick = group.find((r) => /prefer not|decline/i.test(labelTextOf(r)));
       } else if (/disability|disabled/i.test(groupCtx)) {
         pick = group.find((r) => /no disability|not disabled|^no\b|none/i.test(labelTextOf(r)));
       } else if (/veteran|race|ethnic|religion|caste/i.test(groupCtx)) {
         continue; // still never guess these
+      } else if (typeof window !== 'undefined' && typeof window.__aaPickOption === 'function') {
+        const idx = await window.__aaPickOption({ question: groupCtx, options: group.map((r) => labelTextOf(r).trim()) }).catch(() => -1);
+        if (idx === -2) { log(`  🚫 dealbreaker radio ("${groupCtx.slice(0, 40)}") — aborting step`); return 'dealbreaker'; }
+        if (idx >= 0) pick = group[idx];
       }
       pick = pick || group.find((r) => YES.test(labelTextOf(r))) || group[0];
       pick.click();
@@ -395,7 +508,8 @@ ${CV.email} | ${CV.phone}`;
   async function runSmartApply() {
     log(`FORM mode. Submitted so far (this browser): ${state.submitted}.`);
     if (CONFIG.DRY_RUN) log('⚠️ DRY_RUN is ON — the form will be FILLED but NOT submitted. Set DRY_RUN: false at the top of this file to actually apply.');
-    if (state.submitted >= CONFIG.MAX_APPLICATIONS) {
+    const noRunnerRemaining = typeof __CFG.remaining === 'number' ? __CFG.remaining <= 0 : state.submitted >= CONFIG.MAX_APPLICATIONS;
+    if (noRunnerRemaining) {
       log(`MAX_APPLICATIONS (${CONFIG.MAX_APPLICATIONS}) reached — not submitting. Clear localStorage["${STORE_KEY}"] to reset.`);
       return;
     }
@@ -403,7 +517,11 @@ ${CV.email} | ${CV.phone}`;
     let misses = 0; // consecutive rounds with no button — the wizard shows a spinner between steps
     for (let step = 0; step < 20; step++) {           // wizard has at most a handful of steps
       await sleep(2000);
-      await fillCurrentStep();
+      const stepRes = await fillCurrentStep();
+      if (stepRes === 'dealbreaker') {
+        log('  🚫 aborting application due to dealbreaker question.');
+        return;
+      }
       await sleep(1000);
 
       const submitBtn = findButtonByText(document, SELECTORS.submitText);

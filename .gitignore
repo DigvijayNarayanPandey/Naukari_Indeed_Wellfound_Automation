@@ -5,6 +5,7 @@
 *.log
 applications*.csv
 apply-state-*.json
+seen-*.json
 *.png
 
 # saved browser sessions (contain logged-in cookies)
@@ -13,6 +14,7 @@ apply-state-*.json
 
 # resume / personal docs
 *.pdf
+resume-context.txt
 
 # machine-specific launchers (contain absolute local paths)
 *.vbs

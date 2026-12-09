@@ -26,6 +26,11 @@ if (!g('NAME') || !g('EMAIL')) {
   console.warn('[config] .env missing or empty — copy .env.example to .env and fill it in.');
 }
 
+const resumeContextPath = path.resolve(__dirname, g('RESUME_CONTEXT_FILE', 'resume-context.txt'));
+const profileContext = fs.existsSync(resumeContextPath)
+  ? fs.readFileSync(resumeContextPath, 'utf8').replace(/^\uFEFF/, '').trim()
+  : '';
+
 const CV = {
   name: g('NAME'),
   email: g('EMAIL'),
@@ -34,10 +39,13 @@ const CV = {
   currentRole: g('CURRENT_ROLE'),
   company: g('COMPANY') || (g('CURRENT_ROLE').split(' at ')[1] || '').split(' (')[0],
   education: g('EDUCATION'),
+  branch: g('BRANCH'),
+  cgpa: g('CGPA'),
   yearsOfExperience: g('YEARS_EXPERIENCE'),
   yearsNumber: (g('YEARS_EXPERIENCE').match(/\d+/) || ['1'])[0], // numeric-only chatbot fields
   skills: g('SKILLS'),
   highlights: g('HIGHLIGHTS').split('||').map((s) => s.trim()).filter(Boolean),
+  profileContext,
   // application answers
   noticePeriod: g('NOTICE_PERIOD'),
   currentCTC: g('CURRENT_CTC'),                 // bare number for chatbots, e.g. "10"
@@ -55,14 +63,23 @@ const CV = {
   // derived sentences
   remoteOk: 'Yes, I am fully set up for remote work and also open to hybrid/onsite.',
   relocate: `Yes, I am open to relocation. I am currently based in ${g('LOCATION')}.`,
-  startDate: `I can start within ${g('NOTICE_PERIOD')}.`,
+  startDate: /^(?:0\s*days?|immediate(?:ly)?)$/i.test(g('NOTICE_PERIOD'))
+    ? 'I can start immediately.'
+    : `I can start within ${g('NOTICE_PERIOD')}.`,
 };
 
 const CREDS = { email: g('GOOGLE_EMAIL') || g('EMAIL'), password: g('GOOGLE_PASSWORD') };
 const geminiKey = g('GEMINI_KEY');
+const geminiModel = g('GEMINI_MODEL', 'gemini-3.8-flash');
+const groqKey = g('GROQ_KEY');
+const groqModel = g('GROQ_MODEL', 'openai/gpt-oss-120b');
+const groqFastModel = g('GROQ_FAST_MODEL', 'openai/gpt-oss-20b');
+const minFitScore = Number(g('MIN_FIT_SCORE', '5')) || 5;
+const alertWebhookUrl = g('ALERT_WEBHOOK_URL');
 const naukriProfileUrl = g('NAUKRI_PROFILE_URL', 'https://www.naukri.com/mnjuser/profile');
 // The PDF uploaded to the Naukri profile and attached to external application forms.
 // Relative names resolve against the repo folder; an absolute path is used as-is.
 const resumePath = path.resolve(__dirname, g('RESUME_FILE', 'Ankit Baghel.pdf'));
+const resumeAltPath = g('RESUME_ALT_FILE') ? path.resolve(__dirname, g('RESUME_ALT_FILE')) : '';
 
-module.exports = { CV, CREDS, geminiKey, naukriProfileUrl, resumePath };
+module.exports = { CV, CREDS, geminiKey, geminiModel, groqKey, groqModel, groqFastModel, minFitScore, alertWebhookUrl, naukriProfileUrl, resumePath, resumeAltPath };

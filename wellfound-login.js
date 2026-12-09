@@ -131,8 +131,8 @@ async function isLoggedIn(page) {
     }
     if (!ok) {
       throw new Error(
-        "Google step did not complete — likely a 2-step prompt or captcha. " +
-          "The window is still open: finish the login by hand, then close it.",
+        "Google step did not complete - likely a 2-step prompt or captcha. " +
+        "The window is still open: finish the login by hand, then close it.",
       );
     }
     log("Wellfound login OK — session saved to .wellfound-chrome-profile");
@@ -142,8 +142,8 @@ async function isLoggedIn(page) {
     log(
       "Leaving the window open for 3 minutes so you can finish the login manually.",
     );
-    await page.waitForTimeout(180000).catch(() => {});
-    await ctx.close().catch(() => {});
+    await page.waitForTimeout(180000).catch(() => { });
+    await ctx.close().catch(() => { });
     process.exit(1);
   }
 })();

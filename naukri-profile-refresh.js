@@ -15,8 +15,9 @@
 const { chromium } = require("playwright-core");
 const path = require("path");
 const fs = require("fs");
-const { CREDS, naukriProfileUrl, resumePath } = require("./config"); // credentials + profile URL come from .env, never hard-coded
+const { CREDS, alertWebhookUrl, naukriProfileUrl, resumePath } = require("./config"); // credentials + profile URL come from .env, never hard-coded
 const { nextHeadline, uploadedToday } = require("./naukri-helpers");
+const { notifyAlert } = require("./llm-helpers");
 const {
   minimizeBrowserWindows,
   hideBrowserWindows,
@@ -100,7 +101,7 @@ async function googleLogin(ctx, page) {
         .locator('button:has-text("Continue")')
         .first()
         .click({ timeout: 500 })
-        .catch(() => {});
+        .catch(() => { });
     }
     const done = ctx.pages().find((p) => {
       try {
@@ -117,7 +118,7 @@ async function googleLogin(ctx, page) {
       // auth finished but landed elsewhere — go to the profile directly
       await page
         .goto(PROFILE_URL, { waitUntil: "domcontentloaded", timeout: 60000 })
-        .catch(() => {});
+        .catch(() => { });
       if (onProfile(new URL(page.url()))) {
         log("Google login OK, session saved.");
         return page;
@@ -127,7 +128,7 @@ async function googleLogin(ctx, page) {
   }
   throw new Error(
     "Google login did not complete — likely a 2-step verification prompt. " +
-      'Run "node naukri-profile-refresh.js login" and approve it once manually.',
+    'Run "node naukri-profile-refresh.js login" and approve it once manually.',
   );
 }
 
@@ -164,7 +165,7 @@ async function googleLogin(ctx, page) {
     const stow = MINIMIZE_ONLY ? minimizeBrowserWindows : hideBrowserWindows;
     const sweep = () => {
       if (fs.existsSync(SHOW_FLAG)) return;
-      stow(PROFILE_DIR).catch(() => {});
+      stow(PROFILE_DIR).catch(() => { });
     };
     setTimeout(sweep, 1200);
     hideTimer = setInterval(sweep, 3000);
@@ -190,15 +191,52 @@ async function googleLogin(ctx, page) {
       });
     }
 
-    // Resume headline widget → pencil icon → textarea → save
-    const editIcon = page.locator(
-      '#lazyResumeHead span.edit.icon, [data-ga-track*="resumeHeadline"] .edit',
-    );
-    await editIcon.first().waitFor({ timeout: 30000 });
-    await editIcon.first().click();
+    const dismissPromoModal = async () => {
+      // Naukri Campus sometimes overlays an ambassador/promo modal over the page.
+      // Only dismiss when our own editor textarea is NOT open.
+      if (await page.locator("#resumeHeadlineTxt, textarea#summary").first().isVisible().catch(() => false)) return;
+      const closeBtn = page.locator(
+        '[role="dialog"] [aria-label*="close" i], [role="dialog"] [class*="close" i], [class*="modal" i] [class*="close" i], [class*="popup" i] [class*="close" i], img[alt*="close" i]'
+      ).first();
+      if (await closeBtn.isVisible().catch(() => false)) {
+        await closeBtn.click({ force: true }).catch(() => { });
+        await page.waitForTimeout(500);
+      } else {
+        await page.keyboard.press("Escape").catch(() => { });
+      }
+    };
 
-    const textarea = page.locator("#resumeHeadlineTxt");
-    await textarea.waitFor({ timeout: 15000 });
+    // Resume headline (standard Naukri) or Profile Summary (Naukri Campus) → pencil → textarea → save
+    const openEditor = async () => {
+      await dismissPromoModal();
+      const headlineEdit = page
+        .locator(
+          '#lazyResumeHead span.edit.icon, [data-ga-track*="resumeHeadline"] .edit',
+        )
+        .first();
+      const campusEdit = page
+        .locator('h1.section-heading:has-text("Profile Summary") span.new-pencil')
+        .first();
+      await Promise.race([
+        headlineEdit.waitFor({ timeout: 30000 }),
+        campusEdit.waitFor({ timeout: 30000 }),
+      ]);
+      const isStandard = await headlineEdit.isVisible().catch(() => false);
+      const editBtn = isStandard ? headlineEdit : campusEdit;
+      await editBtn.scrollIntoViewIfNeeded().catch(() => { });
+      await dismissPromoModal();
+      await editBtn.click({ timeout: 15000 }).catch(async () => {
+        await dismissPromoModal();
+        await editBtn.click();
+      });
+      const ta = page
+        .locator(isStandard ? "#resumeHeadlineTxt" : "textarea#summary")
+        .first();
+      await ta.waitFor({ timeout: 15000 });
+      return ta;
+    };
+
+    let textarea = await openEditor();
     const current = (await textarea.inputValue()).trimEnd();
     const dots = current.length - current.replace(/\.+$/, "").length;
     const updated = nextHeadline(current);
@@ -209,15 +247,14 @@ async function googleLogin(ctx, page) {
       .first()
       .click();
     await textarea.waitFor({ state: "hidden", timeout: 15000 });
+    await page.waitForTimeout(2500); // let the save XHR finish before reloading
 
     // modal closing isn't proof the save stuck — reload from the server and re-read
     await page.goto(PROFILE_URL, {
       waitUntil: "domcontentloaded",
       timeout: 60000,
     });
-    await editIcon.first().waitFor({ timeout: 30000 });
-    await editIcon.first().click();
-    await textarea.waitFor({ timeout: 15000 });
+    textarea = await openEditor();
     const saved = (await textarea.inputValue()).trimEnd();
     if (saved !== updated) {
       throw new Error(
@@ -241,7 +278,7 @@ async function googleLogin(ctx, page) {
         .getByText(/Uploaded on/i)
         .first()
         .waitFor({ timeout: 30000 })
-        .catch(() => {});
+        .catch(() => { });
       return page
         .locator("body")
         .innerText({ timeout: 30000 })
@@ -292,11 +329,13 @@ async function googleLogin(ctx, page) {
     for (let i = 0; i < pages.length; i++) {
       await pages[i]
         .screenshot({ path: ERROR_SHOT.replace(".png", `-${i}.png`) })
-        .catch(() => {});
+        .catch(() => { });
     }
+    const errLine = err.message.split("\n")[0];
     log(
-      `ERROR: ${err.message.split("\n")[0]} (screenshots: naukri-refresh-error-*.png)`,
+      `ERROR: ${errLine} (screenshots: naukri-refresh-error-*.png)`,
     );
+    await notifyAlert("Naukri Profile Refresh failed", errLine, { webhookUrl: alertWebhookUrl, desktop: !LOGIN_MODE && !SHOW_WINDOW });
     process.exitCode = 1;
   } finally {
     await ctx.close();

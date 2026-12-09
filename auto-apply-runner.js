@@ -14,9 +14,10 @@
  */
 const path = require('path');
 const fs = require('fs');
-const { CV, geminiKey, resumePath: RESUME_PATH } = require('./config'); // personal data from .env
+const { CV, geminiKey, geminiModel, groqKey, groqModel, groqFastModel, minFitScore, alertWebhookUrl, resumePath: RESUME_PATH } = require('./config'); // personal data from .env
 const { minimizeBrowserWindows, hideBrowserWindows, SHOW_FLAG } = require('./window-utils');
 const { applyExternal } = require('./external-apply'); // "Apply on company site" jobs, driven from Node
+const { scoreJobFit, pickOptionSmart, notifyAlert } = require('./llm-helpers');
 // stealth patches the fingerprint leaks reCAPTCHA uses to flag automation; falls back to plain playwright
 let chromium;
 try {
@@ -102,12 +103,14 @@ const SITES = {
     // collides with the hourly refresh on .naukri-chrome-profile. Re-copy if it logs out.
     profile: '.naukri-apply-profile',
     searches: [
-      'https://www.naukri.com/full-stack-developer-jobs?experience=1',
-      'https://www.naukri.com/software-developer-jobs?experience=1',
-      'https://www.naukri.com/backend-developer-jobs?experience=1',
-      'https://www.naukri.com/mern-stack-developer-jobs?experience=1',
-      'https://www.naukri.com/react-js-developer-jobs?experience=1',
-      'https://www.naukri.com/node-js-developer-jobs?experience=1',
+      'https://www.naukri.com/full-stack-developer-jobs?experience=1&jobAge=1',
+      'https://www.naukri.com/software-developer-jobs?experience=1&jobAge=1',
+      'https://www.naukri.com/software-engineer-jobs?experience=1&jobAge=1',
+      'https://www.naukri.com/frontend-developer-jobs?experience=1&jobAge=1',
+      'https://www.naukri.com/backend-developer-jobs?experience=1&jobAge=1',
+      'https://www.naukri.com/graduate-engineer-trainee-jobs?experience=0&jobAge=1',
+      'https://www.naukri.com/trainee-software-developer-jobs?experience=0&jobAge=1',
+      'https://www.naukri.com/software-developer-intern-jobs?experience=0&jobAge=1',
     ],
     loginUrl: 'https://www.naukri.com/nlogin/login',
     // inject only on search pages (…-jobs…), never into the job popup the script drives itself
@@ -116,9 +119,8 @@ const SITES = {
     storeKey: 'autoApplyNaukri',
     dailyCap: 20,
     perRun: 10, // 10 per hourly run; the 20/day cap still decides when the day ends
-    // ~85-90% of Naukri dev listings are "Apply on company site" — follow them
-    // onto the employer's own form instead of skipping them.
-    externalApply: true,
+    // External company-site applications are intentionally skipped.
+    externalApply: false,
   },
 };
 
@@ -134,10 +136,16 @@ const DAILY_CAP = site.dailyCap || 50;
 const STATE_FILE = path.join(__dirname, `apply-state-${SITE_ARG}.json`);
 const todayKey = new Date().toDateString();
 let dayState = { date: todayKey, count: 0 };
-try { const s = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8').replace(/^﻿/, '')); if (s.date === todayKey) dayState = s; } catch (e) {}
-const bumpDayCount = () => { dayState.count++; try { fs.writeFileSync(STATE_FILE, JSON.stringify(dayState)); } catch (e) {} };
-// per-run target (site.perRun) capped by whatever is left of the daily allowance
-const TARGET = Math.min(site.perRun || DAILY_CAP, DAILY_CAP - dayState.count);
+try { const s = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8').replace(/^﻿/, '')); if (s.date === todayKey) dayState = s; } catch (e) { }
+const bumpDayCount = () => { dayState.count++; try { fs.writeFileSync(STATE_FILE, JSON.stringify(dayState)); } catch (e) { } };
+// per-run target (site.perRun) capped by whatever is left of the daily allowance;
+// scheduled runs vary the batch size slightly (5..perRun) so hourly totals look natural.
+const remainingDaily = Math.max(0, DAILY_CAP - dayState.count);
+const basePerRun = site.perRun || DAILY_CAP;
+const variedPerRun = SCHEDULED && site.perRun
+  ? Math.min(basePerRun, Math.max(5, Math.floor(basePerRun * (0.5 + Math.random() * 0.5))))
+  : basePerRun;
+const TARGET = Math.min(variedPerRun, remainingDaily);
 const MAX_RUNTIME_MS = 100 * 60 * 1000;
 const MAX_RESTARTS = 8; // browser gets closed and reopened this many times before giving up
 const IDLE_ROTATE_MS = 4 * 60 * 1000;
@@ -173,21 +181,29 @@ function logApplication(job) {
 // The job set lives HERE, in Node, not in the page: wellfound's role/job pages do not
 // share localStorage with the /jobs feed across navigations (measured 2026-08-12 — the
 // stored list kept resetting to 1), so the script re-opened the same job every cycle.
-const seenJobs = new Set(); // /jobs/<id>-slug of every job already opened this run
-function buildInjection() {
-  const raw = fs
-    .readFileSync(path.join(__dirname, site.script), 'utf8')
-    .replace(/DRY_RUN: true/, `DRY_RUN: ${!LIVE}`)
-    .replace(/MAX_APPLICATIONS: \d+/, `MAX_APPLICATIONS: ${TARGET}`);
-  // the console script reads its personal data from window.__APPLY_CONFIG (from .env),
-  // so no PII lives in the injected script itself
-  return `(async () => {
-    if (window.__aaBusy) return; window.__aaBusy = true;
-    window.__APPLY_CONFIG = ${JSON.stringify({ CV, geminiKey, seen: [...seenJobs] })};
-    try { await ${raw}
-    } finally { window.__aaBusy = false; }
-  })()`;
-}
+const seenJobs = new Set(); // /jobs/<id>, jk, or job URL of every job already opened/evaluated
+const SEEN_FILE = path.join(__dirname, `seen-${SITE_ARG}.json`);
+const SEEN_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+let seenStore = {};
+try {
+  const rawSeen = JSON.parse(fs.readFileSync(SEEN_FILE, 'utf8').replace(/^﻿/, ''));
+  const cutoff = Date.now() - SEEN_TTL_MS;
+  for (const [k, ts] of Object.entries(rawSeen || {})) {
+    if (typeof ts === 'number' && ts >= cutoff) {
+      seenStore[k] = ts;
+      seenJobs.add(k);
+    }
+  }
+} catch (e) { }
+const persistSeen = (key) => {
+  if (!key) return;
+  seenJobs.add(key);
+  if (!LIVE) return; // dry runs keep their own in-memory list and don't pollute live seen-<site>.json
+  seenStore[key] = Date.now();
+  const entries = Object.entries(seenStore).slice(-2500);
+  seenStore = Object.fromEntries(entries);
+  try { fs.writeFileSync(SEEN_FILE, JSON.stringify(seenStore)); } catch (e) { }
+};
 
 (async () => {
   if (SCHEDULED && !LOGIN_MODE) {
@@ -207,12 +223,13 @@ function buildInjection() {
   const launch = () => chromium.launchPersistentContext(path.join(__dirname, site.profile), {
     channel: 'chrome',
     headless: false, // bot checks block headless; headed + minimised instead (same trick as naukri refresh)
-    viewport: { width: 1280, height: 900 },
+    viewport: null,
     args: [
       '--disable-blink-features=AutomationControlled',
       '--disable-backgrounding-occluded-windows', // keep timers full-speed while minimised
       '--disable-renderer-backgrounding',
       '--disable-popup-blocking', // naukri script opens each job in a popup it controls
+      '--window-size=1200,720',
       // A hidden run launches off-screen, because hiding can only happen once the
       // window exists — measured as a 1-3s flash of "about:blank - Google Chrome"
       // before the hide landed. --show and --minimize need a real on-screen origin
@@ -241,7 +258,7 @@ function buildInjection() {
     const dir = path.join(__dirname, site.profile);
     const sweep = async () => {
       if (fs.existsSync(SHOW_FLAG)) return; // user asked to see it
-      await stow(dir).catch(() => {});
+      await stow(dir).catch(() => { });
     };
     await new Promise((r) => setTimeout(r, 1200)); // let the window actually exist
     await sweep();
@@ -254,7 +271,7 @@ function buildInjection() {
   if (LOGIN_MODE) {
     const ctx = await launch();
     const mainPage = ctx.pages()[0] || (await ctx.newPage());
-    await mainPage.goto(site.loginUrl, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+    await mainPage.goto(site.loginUrl, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => { });
     log('Chrome is open — log in to the site, then CLOSE the browser window. The session is saved automatically.');
     await new Promise((res) => ctx.on('close', res));
     log('Login window closed. Session saved. Now test with: node auto-apply-runner.js ' + SITE_ARG);
@@ -264,9 +281,12 @@ function buildInjection() {
   log(`Starting. mode=${LIVE ? 'LIVE' : 'DRY RUN'} target=${TARGET} applications, max ${MAX_RUNTIME_MS / 60000} min`);
   const deadline = Date.now() + MAX_RUNTIME_MS;
   let submitted = 0;
+  let skippedFit = 0;
   let lastActivity = Date.now();
+  let lastSubmitAt = Date.now();
   let searchIdx = 0;
   let pendingJob = null; // details of the job currently being applied to, for the CSV
+  let lastFitNote = '';
   const externalQueue = [];              // "Apply on company site" jobs, handled in Node
   // Tabs opened purely to read the site's applied-list. They are on the same origin as
   // the feed, so without this the supervisor would inject the apply script into them.
@@ -275,6 +295,67 @@ function buildInjection() {
   const extStats = { applied: 0, skipped: 0, failed: 0 };
 
   const isBusy = (p) => p.evaluate('!!window.__aaBusy').catch(() => false);
+
+  let domHealthWarnings = 0;
+
+  async function askLLM(prompt, { fast = false } = {}) {
+    if (groqKey) {
+      try {
+        const model = fast ? (groqFastModel || 'openai/gpt-oss-20b') : (groqModel || 'openai/gpt-oss-120b');
+        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${groqKey}`,
+          },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: 'user', content: prompt }],
+            temperature: 0.2,
+          }),
+        });
+        const data = await res.json();
+        const text = data?.choices?.[0]?.message?.content?.trim();
+        if (text) return text;
+      } catch (e) {
+        log(`  (Groq call failed: ${String(e.message || e).slice(0, 80)})`);
+      }
+    }
+    if (geminiKey) {
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel || 'gemini-3.8-flash'}:generateContent?key=${geminiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
+          }
+        );
+        const data = await res.json();
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+        if (text) return text;
+      } catch (e) {
+        log(`  (Gemini call failed: ${String(e.message || e).slice(0, 80)})`);
+      }
+    }
+    return '';
+  }
+
+  function buildInjection() {
+    const remaining = Math.max(0, TARGET - submitted);
+    const raw = fs
+      .readFileSync(path.join(__dirname, site.script), 'utf8')
+      .replace(/DRY_RUN: true/, `DRY_RUN: ${!LIVE}`)
+      .replace(/MAX_APPLICATIONS: \d+/, `MAX_APPLICATIONS: ${remaining}`);
+    // the console script reads its personal data from window.__APPLY_CONFIG (from .env),
+    // so no PII lives in the injected script itself
+    return `(async () => {
+      if (window.__aaBusy) return; window.__aaBusy = true;
+      window.__APPLY_CONFIG = ${JSON.stringify({ CV, geminiKey, geminiModel, groqKey, groqModel, seen: [...seenJobs], remaining })};
+      try { await ${raw}
+      } finally { window.__aaBusy = false; }
+    })()`;
+  }
 
   /**
    * Look the job up in the site's own applied-list after submitting it.
@@ -297,7 +378,7 @@ function buildInjection() {
       await page.waitForFunction(
         () => /Ongoing|Archived|No applications/i.test(document.body.innerText),
         { timeout: 30000 }
-      ).catch(() => {});
+      ).catch(() => { });
       await page.waitForTimeout(2500);
       // Applied rows link as /jobs/applications/<applicationId>-<jobId>; the job id is
       // the second number. An earlier version matched /jobs/<digits>, which never fires
@@ -311,7 +392,7 @@ function buildInjection() {
       log(`  (could not read applied list: ${String(e.message || e).split(String.fromCharCode(10))[0].slice(0, 80)})`);
       return [];
     } finally {
-      if (page) { VERIFY_PAGES.delete(page); await page.close().catch(() => {}); }
+      if (page) { VERIFY_PAGES.delete(page); await page.close().catch(() => { }); }
     }
   }
 
@@ -329,7 +410,7 @@ function buildInjection() {
       await page.waitForFunction(
         () => /Ongoing|Archived|No applications/i.test(document.body.innerText),
         { timeout: 30000 }
-      ).catch(() => {});
+      ).catch(() => { });
       await page.waitForTimeout(2500);
       const id = ((job.link || '').match(/\/jobs\/(\d+)/) || [])[1] || '';
       const company = (job.company || '').trim();
@@ -352,7 +433,7 @@ function buildInjection() {
       log(`  (verification error: ${String(e.message || e).split('\n')[0].slice(0, 90)})`);
       return 'unknown';
     } finally {
-      if (page) { VERIFY_PAGES.delete(page); await page.close().catch(() => {}); }
+      if (page) { VERIFY_PAGES.delete(page); await page.close().catch(() => { }); }
     }
   }
 
@@ -360,14 +441,18 @@ function buildInjection() {
   // (role/* search pages navigate on every job click) used to get a fresh script
   // injected each time — four instances raced, and the human-pace delay vanished.
   // One injection per 20s per run is plenty; the script itself loops internally.
-  let lastInject = 0;
+  const lastInjectByPage = new WeakMap();
   const inject = async (page) => {
-    if (Date.now() - lastInject < 20000) return;
-    lastInject = Date.now();
-    await page.evaluate(buildInjection()).catch(() => {}); // navigation mid-run is normal
+    const prev = lastInjectByPage.get(page) || 0;
+    if (Date.now() - prev < 10000) return;
+    lastInjectByPage.set(page, Date.now());
+    await page.evaluate(buildInjection()).catch(() => { }); // navigation mid-run is normal
   };
 
   function wire(page) {
+    page.on('framenavigated', (frame) => {
+      if (frame === page.mainFrame()) lastInjectByPage.delete(page);
+    });
     page.on('console', (msg) => {
       const text = msg.text();
       if (!/auto-apply/.test(text)) return;
@@ -375,9 +460,26 @@ function buildInjection() {
       const clean = text.replace(/%c\[auto-apply\]\s*\S*/, '').trim();
       log('  ' + clean.slice(0, 160));
 
+      if (/DOM_HEALTH:/.test(clean)) {
+        domHealthWarnings++;
+        page.screenshot({ path: path.join(__dirname, `dom-health-${SITE_ARG}.png`) }).catch(() => { });
+        if (domHealthWarnings === 2) {
+          notifyAlert(`Auto-Apply [${SITE_ARG}] DOM warning`, clean, { webhookUrl: alertWebhookUrl, desktop: SCHEDULED });
+        }
+      }
+
+      if (/JD fit skip/.test(clean)) skippedFit++;
+      const fitMatch = clean.match(/JD fit ok \((\d+\/10[^)]*)\)/);
+      if (fitMatch) {
+        lastFitNote = `[Fit ${fitMatch[1]}] `;
+        if (pendingJob && !String(pendingJob.jd || '').startsWith('[Fit ')) {
+          pendingJob.jd = lastFitNote + (pendingJob.jd || '');
+        }
+      }
+
       // snapshot the wizard whenever it can't proceed, so the blocking field is visible
       if (/no Continue\/Submit button found|no Send button found/.test(clean)) {
-        page.screenshot({ path: path.join(__dirname, `blocked-step-${SITE_ARG}.png`) }).catch(() => {});
+        page.screenshot({ path: path.join(__dirname, `blocked-step-${SITE_ARG}.png`) }).catch(() => { });
       }
 
       // "▶ Applying: <title> @ <company>" (wellfound) / "▶ Opening: <title>" (indeed)
@@ -391,16 +493,19 @@ function buildInjection() {
         // from the applied list (/jobs/4662968) never matched a feed link
         // (/jobs/4662968-software-engineer), so seeding had no effect.
         const idm = (link || main).match(/\/jobs\/(\d+)/);
-        const slug = idm ? '/jobs/' + idm[1] : undefined;
-        if (slug) seenJobs.add(slug); // page storage is wiped across navigations; Node keeps it
-        pendingJob = { title: title.trim(), company: (company || '').replace(/^\?$/, '').trim(), link: (link || '').trim(), salary: (cardSalary || '').trim(), skills: '', jd: '' };
+        const jkm = (link || '').match(/[?&]jk=([a-f0-9]+)/i);
+        const slug = idm ? '/jobs/' + idm[1] : (jkm ? 'jk:' + jkm[1] : ((link || '').split('?')[0] || undefined));
+        if (slug) persistSeen(slug); // persists across restarts & runs in seen-<site>.json
+        pendingJob = { title: title.trim(), company: (company || '').replace(/^\?$/, '').trim(), link: (link || '').trim(), salary: (cardSalary || '').trim(), skills: '', jd: lastFitNote };
+        lastFitNote = '';
         // scrape details once the job pane/description has rendered
         setTimeout(() => {
           page.evaluate(() => {
             const q = (s) => document.querySelector(s)?.textContent?.trim() || '';
             return {
               company: (document.body.innerText.match(/Apply to (.{2,60})/) || [])[1]?.trim() ||
-                q('[data-testid="inlineHeader-companyName"]') || q('[data-company-name]') || q('a[href^="/company/"]'),
+                q('[data-testid="inlineHeader-companyName"]') || q('[data-company-name]') ||
+                q('.jd-header-comp-name a') || q('[class*="comp-name" i] a') || q('a[href^="/company/"]'),
               salary: q('#salaryInfoAndJobType') || q('[data-testid*="salary" i]') ||
                 (document.body.innerText.match(/(?:₹|\$)\s?[\d,.]+(?:\s?-\s?(?:₹|\$)?[\d,.]+)?[^\n]{0,30}/) || [''])[0],
               jd: (q('#jobDescriptionText') || q('[class*="jobDescription" i]') || q('[class*="description" i]')).slice(0, 1200),
@@ -409,9 +514,10 @@ function buildInjection() {
             if (!d || !pendingJob) return;
             pendingJob.company = pendingJob.company || d.company;
             pendingJob.salary = pendingJob.salary || d.salary;
-            pendingJob.jd = d.jd;
+            const prefix = pendingJob.jd && pendingJob.jd.startsWith('[Fit ') ? pendingJob.jd : '';
+            pendingJob.jd = prefix + d.jd;
             pendingJob.skills = matchSkills(pendingJob.title + ' ' + d.jd);
-          }).catch(() => {});
+          }).catch(() => { });
         }, SITE_ARG === 'indeed' ? 6000 : 2000); // indeed pane loads slower; wellfound modal closes fast
       }
 
@@ -425,19 +531,25 @@ function buildInjection() {
 
       if (site.submittedRe.test(text)) {
         submitted++;
+        lastSubmitAt = Date.now();
         log(`==> ${submitted}/${TARGET} this run (${dayState.count + (LIVE ? 1 : 0)}/${DAILY_CAP} today)`);
         if (LIVE) { // dry runs don't pollute the CSV or the daily count
           bumpDayCount();
           const job = pendingJob || { title: 'unknown' };
-          // Verify against the site's own applied-list before writing the CSV row, so
-          // the CSV records what actually registered rather than what we hoped did.
-          verifyInAppliedList(job, page.context()).then((v) => {
-            job.verified = v;
-            if (v === 'verified') log(`  ✔ verified — job is in ${SITE_ARG}'s applied list`);
-            else if (v === 'missing') log(`  ❌ NOT in ${SITE_ARG}'s applied list — the submission did not register`);
-            else log('  ? verification unavailable — CSV row marked unverified');
+          if (!site.appliedListUrl) {
+            job.verified = 'n/a';
             try { logApplication(job); } catch (e) { log('CSV write failed: ' + e.message); }
-          });
+          } else {
+            // Verify against the site's own applied-list before writing the CSV row, so
+            // the CSV records what actually registered rather than what we hoped did.
+            verifyInAppliedList(job, page.context()).then((v) => {
+              job.verified = v;
+              if (v === 'verified') log(`  ✔ verified — job is in ${SITE_ARG}'s applied list`);
+              else if (v === 'missing') log(`  ❌ NOT in ${SITE_ARG}'s applied list — the submission did not register`);
+              else log('  ? verification unavailable — CSV row marked unverified');
+              try { logApplication(job); } catch (e) { log('CSV write failed: ' + e.message); }
+            });
+          }
         }
         pendingJob = null;
       }
@@ -457,8 +569,8 @@ function buildInjection() {
               s.seenDry = (s.seenDry || []).slice(-2000); // dry runs keep their own list
               localStorage.setItem(key, JSON.stringify(s));
             }
-          } catch (e) {}
-        }, [site.storeKey, new Date().toDateString()]).catch(() => {});
+          } catch (e) { }
+        }, [site.storeKey, new Date().toDateString()]).catch(() => { });
       }
       await inject(page);
     });
@@ -467,108 +579,137 @@ function buildInjection() {
   // One browser session. Returns as soon as it stops making progress (searches
   // exhausted, page wedged, crash) — the caller then closes and reopens the browser.
   async function session() {
-  const ctx = await launch();
-  await tuckAway(ctx);
-
-  // Seed the seen-list from the site's own applied list. The in-page list lives in
-  // localStorage that wellfound's role/job pages do not share across navigations, and
-  // Node's copy resets whenever the browser is reopened — so a restarted run walked
-  // straight back into jobs it had already applied to (observed re-opening the Edmo
-  // job it applied to 20 minutes earlier). Those cost a full cycle each and produce
-  // no application, which then trips the "3 fruitless cycles" restart, which resets
-  // the list again. Seeding from the authoritative list breaks that loop.
-  if (site.appliedListUrl && !LOGIN_MODE) {
-    const before = seenJobs.size;
-    const found = await collectAppliedSlugs(ctx);
-    for (const slug of found) seenJobs.add(slug);
-    if (seenJobs.size > before) log(`Seeded ${seenJobs.size - before} already-applied jobs from ${site.appliedListUrl}`);
-  }
-  const mainPage = ctx.pages()[0] || (await ctx.newPage());
-  searchIdx = 0;
-  lastActivity = Date.now();
-  let fruitless = 0;            // consecutive script cycles that applied to nothing
-  let submittedAtCycle = submitted;
-  try {
-  ctx.pages().forEach(wire);
-  ctx.on('page', wire);
-
-  await mainPage.goto(site.searches[0], { waitUntil: 'domcontentloaded', timeout: 60000 });
-  // not logged in? every flow needs a session — bail with a clear message
-  await mainPage.waitForTimeout(8000);
-  const bodyText = await mainPage.evaluate('document.body.innerText.slice(0, 3000)').catch(() => '');
-  if (/sign in|log in to continue|create an account|verify you are human/i.test(bodyText) && !/sign out/i.test(bodyText)) {
-    log('WARNING: page looks logged-out or bot-checked. If runs keep finding 0 jobs, run: node auto-apply-runner.js ' + SITE_ARG + ' login');
-  }
-  await inject(mainPage);
-
-  // Supervisor: re-inject the search tab when idle, close finished form tabs,
-  // rotate searches on inactivity, stop on target/time.
-  while (submitted < TARGET && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 45000));
-
-    const pages = ctx.pages();
-    let anyBusy = false;
-    for (const p of pages) {
-      // A verification tab is same-origin with the feed, so both close-rules below
-      // match it. Closing it mid-check made verifyInAppliedList() throw and report
-      // "verification unavailable" for an application that had in fact registered.
-      if (VERIFY_PAGES.has(p)) continue;
-      if (await isBusy(p)) anyBusy = true;
-      // finished smartapply/form tabs: close them so tabs don't pile up
-      if (p !== mainPage && /smartapply|\/apply/.test(p.url()) && !(await isBusy(p))) {
-        await p.close().catch(() => {});
-      }
-      // live mode: after submit the form tab returns to search — close that duplicate search tab
-      if (p !== mainPage && site.injectOn(p.url()) && !/smartapply|\/apply/.test(p.url()) && !(await isBusy(p))) {
-        await p.close().catch(() => {});
-      }
+    const ctx = await launch();
+    // Run LLM calls in Node so browser CSP/CORS never blocks Groq/Gemini requests.
+    const llmFast = (groqKey || geminiKey) ? (p) => askLLM(p, { fast: true }) : null;
+    const llmSmart = (groqKey || geminiKey) ? (p) => askLLM(p, { fast: false }) : null;
+    if (llmSmart) {
+      await ctx.exposeFunction('__aaAskLLM', llmSmart).catch(() => { });
     }
+    await ctx.exposeFunction('__aaScoreJob', (job) =>
+      scoreJobFit(job || {}, { CV, minFitScore, askLLM: llmFast })
+    ).catch(() => { });
+    await ctx.exposeFunction('__aaPickOption', (q) =>
+      pickOptionSmart(q || {}, { CV, askLLM: llmFast })
+    ).catch(() => { });
+    await tuckAway(ctx);
 
-    // Work the external queue whenever the in-page script is idle, so the two
-    // never drive the browser at the same time.
-    while (site.externalApply && !anyBusy && externalQueue.length && submitted < TARGET && Date.now() < deadline) {
-      const job = externalQueue.shift();
-      log(`🔗 external: ${job.title}`);
-      const res = await applyExternal(ctx, job, { CV, live: LIVE, resumePath: RESUME_PATH, log });
-      lastActivity = Date.now();
-      log(`   ${res.status}: ${res.detail}`);
-      if (res.status === 'applied' || res.status === 'would-apply') {
-        extStats.applied++;
-        submitted++;
-        log(`==> ${submitted}/${TARGET} this run (${dayState.count + (LIVE ? 1 : 0)}/${DAILY_CAP} today)`);
-        if (LIVE) {
-          bumpDayCount();
-          try { logApplication({ title: job.title, company: '', salary: '', skills: matchSkills(job.title), link: job.href, jd: 'external (company site)' }); }
-          catch (e) { log('CSV write failed: ' + e.message); }
-        }
-      } else extStats[res.status === 'skipped' ? 'skipped' : 'failed']++;
-      await new Promise((r) => setTimeout(r, 20000 + Math.random() * 25000)); // human-ish gap
+    // Seed the seen-list from the site's own applied list. The in-page list lives in
+    // localStorage that wellfound's role/job pages do not share across navigations, and
+    // Node's copy resets whenever the browser is reopened — so a restarted run walked
+    // straight back into jobs it had already applied to (observed re-opening the Edmo
+    // job it applied to 20 minutes earlier). Those cost a full cycle each and produce
+    // no application, which then trips the "3 fruitless cycles" restart, which resets
+    // the list again. Seeding from the authoritative list breaks that loop.
+    if (site.appliedListUrl && !LOGIN_MODE) {
+      const before = seenJobs.size;
+      const found = await collectAppliedSlugs(ctx);
+      for (const slug of found) seenJobs.add(slug);
+      if (seenJobs.size > before) log(`Seeded ${seenJobs.size - before} already-applied jobs from ${site.appliedListUrl}`);
     }
+    const mainPage = ctx.pages()[0] || (await ctx.newPage());
+    lastActivity = Date.now();
+    lastSubmitAt = Date.now();
+    let fruitless = 0;            // consecutive script cycles that applied to nothing
+    let submittedAtCycle = submitted;
+    try {
+      ctx.pages().forEach(wire);
+      ctx.on('page', wire);
 
-    if (!anyBusy) {
-      if (Date.now() - lastActivity > IDLE_ROTATE_MS) {
-        searchIdx++;
-        if (searchIdx >= site.searches.length) { log('All searches exhausted for today.'); break; }
-        log(`Rotating to next search: ${site.searches[searchIdx]}`);
-        await mainPage.goto(site.searches[searchIdx], { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
-      } else {
-        // Re-injecting forever in a wedged browser looks like progress but isn't:
-        // a bot-check, a dead SPA or a stale session produce the same "script ran,
-        // applied nothing" cycle every time. After 3 fruitless cycles, hand back to
-        // the caller so the browser is closed and reopened fresh.
-        if (submitted === submittedAtCycle) {
-          if (++fruitless >= 3) {
-            log('No applications in 3 script cycles — closing the browser and reopening.');
-            return;
+      await mainPage.goto(site.searches[searchIdx] || site.searches[0], { waitUntil: 'domcontentloaded', timeout: 60000 });
+      // not logged in? every flow needs a session — bail with a clear message
+      await mainPage.waitForTimeout(8000);
+      const bodyText = await mainPage.evaluate('document.body.innerText.slice(0, 3000)').catch(() => '');
+      if (/sign in|log in to continue|create an account|verify you are human/i.test(bodyText) && !/sign out/i.test(bodyText)) {
+        const warnMsg = 'WARNING: page looks logged-out or bot-checked. If runs keep finding 0 jobs, run: node auto-apply-runner.js ' + SITE_ARG + ' login';
+        log(warnMsg);
+        await notifyAlert(`Auto-Apply [${SITE_ARG}] needs attention`, warnMsg, { webhookUrl: alertWebhookUrl, desktop: SCHEDULED });
+      }
+      await inject(mainPage);
+
+      // Supervisor: re-inject the search tab when idle, close finished form tabs,
+      // rotate searches on inactivity, stop on target/time.
+      while (submitted < TARGET && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 12000));
+
+        const pages = ctx.pages();
+        let anyBusy = false;
+        for (const p of pages) {
+          // A verification tab is same-origin with the feed, so both close-rules below
+          // match it. Closing it mid-check made verifyInAppliedList() throw and report
+          // "verification unavailable" for an application that had in fact registered.
+          if (VERIFY_PAGES.has(p)) continue;
+          if (await isBusy(p)) anyBusy = true;
+          // finished smartapply/form tabs: close them so tabs don't pile up
+          if (p !== mainPage && /smartapply|\/apply/.test(p.url()) && !(await isBusy(p))) {
+            await p.close().catch(() => { });
           }
-        } else { fruitless = 0; submittedAtCycle = submitted; }
-        await inject(mainPage); // continue with next job on this page
+          // live mode: after submit the form tab returns to search — close that duplicate search tab
+          if (p !== mainPage && site.injectOn(p.url()) && !/smartapply|\/apply/.test(p.url()) && !(await isBusy(p))) {
+            await p.close().catch(() => { });
+          }
+        }
+
+        // Work the external queue whenever the in-page script is idle, so the two
+        // never drive the browser at the same time.
+        while (site.externalApply && !anyBusy && externalQueue.length && submitted < TARGET && Date.now() < deadline) {
+          const job = externalQueue.shift();
+          log(`🔗 external: ${job.title}`);
+          const res = await applyExternal(ctx, job, { CV, live: LIVE, resumePath: RESUME_PATH, log });
+          lastActivity = Date.now();
+          log(`   ${res.status}: ${res.detail}`);
+          if (res.status === 'applied' || res.status === 'would-apply') {
+            extStats.applied++;
+            submitted++;
+            log(`==> ${submitted}/${TARGET} this run (${dayState.count + (LIVE ? 1 : 0)}/${DAILY_CAP} today)`);
+            if (LIVE) {
+              bumpDayCount();
+              try { logApplication({ title: job.title, company: '', salary: '', skills: matchSkills(job.title), link: job.href, jd: 'external (company site)' }); }
+              catch (e) { log('CSV write failed: ' + e.message); }
+            }
+          } else extStats[res.status === 'skipped' ? 'skipped' : 'failed']++;
+          await new Promise((r) => setTimeout(r, 20000 + Math.random() * 25000)); // human-ish gap
+        }
+
+        if (!anyBusy) {
+          if (Date.now() - lastActivity > IDLE_ROTATE_MS || Date.now() - lastSubmitAt > IDLE_ROTATE_MS) {
+            searchIdx++;
+            if (searchIdx >= site.searches.length) { log('All searches exhausted for today.'); searchIdx = 0; break; }
+            fruitless = 0;
+            lastActivity = Date.now();
+            lastSubmitAt = Date.now();
+            log(`Rotating to next search: ${site.searches[searchIdx]}`);
+            await mainPage.goto(site.searches[searchIdx], { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => { });
+            await inject(mainPage);
+          } else {
+            // Re-injecting forever in a wedged browser looks like progress but isn't:
+            // a bot-check, a dead SPA or a stale session produce the same "script ran,
+            // applied nothing" cycle every time. Rotate searches first; only restart the
+            // browser after all searches have been tried.
+            if (submitted === submittedAtCycle) {
+              if (++fruitless >= 3) {
+                searchIdx++;
+                if (searchIdx < site.searches.length) {
+                  fruitless = 0;
+                  lastActivity = Date.now();
+                  lastSubmitAt = Date.now();
+                  log(`No applications in 3 cycles — rotating to next search: ${site.searches[searchIdx]}`);
+                  await mainPage.goto(site.searches[searchIdx], { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => { });
+                  await inject(mainPage);
+                  continue;
+                }
+                searchIdx = 0;
+                log('No applications across searches — closing the browser and reopening.');
+                return;
+              }
+            } else { fruitless = 0; submittedAtCycle = submitted; }
+            await inject(mainPage); // continue with next job on this page
+          }
+        }
       }
+    } finally {
+      await ctx.close().catch(() => { });
     }
-  }
-  } finally {
-    await ctx.close().catch(() => {});
-  }
   }
 
   // Close-and-reopen loop: a session that ends early (feed exhausted, tab wedged,
@@ -595,9 +736,11 @@ function buildInjection() {
     await new Promise((r) => setTimeout(r, 15000)); // let the profile lock clear before relaunching
   }
 
-  log(`Finished: ${submitted}/${TARGET} applications ${LIVE ? 'submitted' : 'simulated (dry run)'}.`);
+  const summary = `Finished: ${submitted}/${TARGET} applications ${LIVE ? 'submitted' : 'simulated (dry run)'}, ${skippedFit} skipped by JD fit gate.`;
+  log(summary);
   if (site.externalApply) {
     log(`External (company site): ${extStats.applied} applied, ${extStats.skipped} skipped (account required / not a form), ` +
-        `${extStats.failed} failed, ${externalQueue.length} left in queue.`);
+      `${extStats.failed} failed, ${externalQueue.length} left in queue.`);
   }
+  await notifyAlert(`Auto-Apply [${SITE_ARG}] finished`, summary, { webhookUrl: alertWebhookUrl, desktop: SCHEDULED && LIVE });
 })().catch((e) => { log('FATAL: ' + e.message.split('\n')[0]); process.exit(1); });

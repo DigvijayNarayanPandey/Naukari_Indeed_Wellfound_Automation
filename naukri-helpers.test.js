@@ -26,42 +26,39 @@ assert.strictEqual(uploadedToday('Uploaded on', now), false); // unparseable →
 assert.strictEqual(uploadedToday('', now), false);
 
 // ---- the job titles that MUST be applied to ----
-// titleOk lives inside the browser-injected IIFE, so lift the two lists out of the
-// source text rather than duplicating them here (a copy would rot silently).
+// matchesTargetRole lives inside the browser-injected IIFE; load it via vm rather than
+// duplicating its logic here (a copy would rot silently).
 const fs = require('fs');
+const vm = require('vm');
 const src = fs.readFileSync(require('path').join(__dirname, 'naukri-auto-apply.js'), 'utf8');
-const list = (name) => JSON.parse(
-  new RegExp(`${name}:\\s*(\\[[^\\]]*\\])`).exec(src)[1]
-    .replace(/\/\/[^\n]*/g, '')   // drop line comments
-    .replace(/'/g, '"')           // JS single-quoted → JSON (no apostrophes in these entries)
-    .replace(/,\s*\]$/, ']')      // trailing comma
-);
-const KEYWORDS = list('TITLE_KEYWORDS');
-const BLOCKLIST = list('TITLE_BLOCKLIST');
-const titleOk = (t) => {
-  const lower = t.toLowerCase();
-  return KEYWORDS.some((k) => lower.includes(k)) && !BLOCKLIST.some((k) => lower.includes(k));
-};
+const start = src.indexOf('function matchesTargetRole(');
+let depth = 0, end = -1;
+for (let i = src.indexOf('{', start); i < src.length; i++) {
+  if (src[i] === '{') depth++;
+  else if (src[i] === '}' && --depth === 0) { end = i + 1; break; }
+}
+const titleOk = vm.runInNewContext(`(${src.slice(start, end)})`);
 
 for (const title of [
-  'Full stack developer', 'AI Full stack developer', 'Full stack engineer',
-  'software developer', 'software engineer', 'Web developer', 'AI Engineer',
-  'Gen AI engineer', 'Generative AI Engineer', 'Generative AI Developer', 'Gen AI Developer',
-  'Backend engineer', 'Backend developer', 'frontend Engineer', 'frontend Developer',
+  'Full stack developer', 'AI Full stack developer', 'Full-stack developer',
+  'software developer', 'software engineer', 'Associate Software Engineer',
+  'Backend developer', 'Back-end developer', 'frontend Developer', 'Front-end developer',
+  'Intern Software Developer', 'Intern Software Engineer', 'Intern Full Stack developer',
+  'Graduate Engineer Trainee', 'Trainee Software Developer',
 ]) {
   assert.ok(titleOk(title), `must apply to: ${title}`);
 }
 
 // and must still skip the ones deliberately blocked
-for (const title of ['QA Engineer', 'DevOps Engineer', 'Engineering Manager', '.NET Developer']) {
+for (const title of ['QA Engineer', 'DevOps Engineer', 'Engineering Manager', '.NET Developer', 'Marketing Intern', 'Sales Trainee']) {
   assert.ok(!titleOk(title), `must skip: ${title}`);
 }
 
-// Titles that MATCH a keyword and must still be blocked — without these the
-// blocklist is untested, since the cases above never get past the keyword check.
-for (const title of ['Full Stack Team Lead', 'Backend QA Engineer', 'Python Test Engineer',
-                     'Full Stack Developer Intern', 'React Native iOS Developer']) {
-  assert.ok(!titleOk(title), `keyword matched but blocklist must win: ${title}`);
+// Titles that MATCH a target role and must still be blocked — without these the
+// exclusion regex is untested, since the cases above never get past the role check.
+for (const title of ['Full Stack Developer Lead', 'Backend QA Developer', 'Software Test Engineer',
+                     'Software QA Intern', 'Senior Software Engineer']) {
+  assert.ok(!titleOk(title), `role matched but exclusion must win: ${title}`);
 }
 
 console.log('naukri-helpers: all checks passed');

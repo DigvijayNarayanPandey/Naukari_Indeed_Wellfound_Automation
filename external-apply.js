@@ -68,6 +68,7 @@ const answerFor = (label, CV) => {
     [/visa|sponsorship|work authori|legally authori|right to work/i, CV.workAuth],
     [/relocat/i, CV.relocate],
     [/remote|work from home/i, CV.remoteOk],
+    [/branch|stream|speciali[sz]ation|department|discipline|major/i, CV.branch || CV.education],
     [/education|degree|university|college|qualification/i, CV.education],
     [/skills|technolog/i, CV.skills],
     [/date of birth|dob/i, CV.dob],

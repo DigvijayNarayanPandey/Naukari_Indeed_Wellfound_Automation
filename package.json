@@ -4,13 +4,20 @@
   "main": "naukri-profile-refresh.js",
   "scripts": {
     "refresh": "node naukri-profile-refresh.js",
-    "login": "node naukri-profile-refresh.js login"
+    "login": "node naukri-profile-refresh.js login",
+    "test": "node naukri-auto-apply.test.js && node naukri-helpers.test.js && node llm-helpers.test.js && node external-apply.test.js",
+    "check": "node check-setup.js --quick"
   },
-  "keywords": ["naukri", "playwright", "automation"],
-  "author": "Ankit Baghel",
+  "keywords": [
+    "naukri",
+    "playwright",
+    "automation"
+  ],
+  "author": "Digvijay Narayan Pandey",
   "license": "ISC",
   "description": "Keeps your Naukri profile recently-updated by toggling the resume headline on a schedule",
   "dependencies": {
+    "axios": "^1.22.0",
     "playwright-core": "^1.61.1",
     "playwright-extra": "^4.3.6",
     "puppeteer-extra-plugin-stealth": "^2.11.2"

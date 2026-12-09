@@ -151,6 +151,25 @@ script into the `/jobs` feed, and the script:
 It starts in **DRY RUN** mode by default — it fills everything but never presses Send —
 so you can watch it work before going live.
 
+### Naukri-specific behavior
+
+The Naukri runner searches with Naukri's one-day filter and only processes cards
+explicitly marked `Today`, `Just now`, or with an age under 24 hours. Older or
+unrecognized posting ages are skipped; labels such as `a few hours ago` are
+accepted. It only targets Software Developer/Software Engineer (including
+Associate), Frontend Developer, Full Stack Developer, and Backend Developer
+titles; senior/managerial and unrelated role titles are filtered out. It accepts
+only cards explicitly showing Fresher or an experience range up to 2 years;
+over-2-year and missing/unclear experience values are skipped. Jobs marked
+**Apply on company site** are skipped; only Naukri's own apply flow is used.
+
+Run `node auto-apply-runner.js naukri` for a dry run, or add `--live` only after
+reviewing the dry-run results and your `.env` answers. Naukri allows up to **10
+applications per run and 20 per day**; the daily count persists in
+`apply-state-naukri.json`. The auto-apply runner does not start by itself: launch
+it once each morning for a daily run, or create a Windows Task Scheduler task.
+The hourly Naukri profile-refresh task is separate.
+
 ## Requirements
 
 - Windows 10/11 (Task Scheduler used for automatic daily runs — manual runs work anywhere Node does)
