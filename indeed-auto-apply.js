@@ -258,6 +258,7 @@ ${CV.email} | ${CV.phone}`;
 
 Rules:
 - Plain conversational text only, no markdown, no em-dashes, no AI clichés ("thrilled", "aligns seamlessly", "testament").
+- NEVER use the word "MERN" (say "full-stack" instead). Refer to my internship as "${/full[\s-]*stack/i.test(title || '') ? 'Full Stack Developer Intern' : 'Software Developer Intern'}".
 - Mention only facts, skills, internship experience, and projects actually listed in the candidate profile below; NEVER invent details.
 
 Candidate profile:

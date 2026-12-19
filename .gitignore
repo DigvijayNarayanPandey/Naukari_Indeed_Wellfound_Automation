@@ -22,6 +22,8 @@ resume-context.txt
 # local tooling / scratch
 .claude/
 naukri_update/
+CLAUDE.md
+AUTOMATION_GUIDE.md
 
 # deps
 node_modules/

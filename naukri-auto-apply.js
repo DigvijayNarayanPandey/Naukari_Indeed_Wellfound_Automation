@@ -192,7 +192,7 @@
     }
     const contextText = CV.profileContext || JSON.stringify(CV);
     const llmText = await callLLM(
-      `You are answering a job application chatbot question on my behalf. Answer in first person, 1-3 short natural sentences, plain text, no markdown, no invented projects. If the question expects a number, answer with just the number.\n\nCandidate Profile:\n${contextText}\n\nQuestion: ${questionText}`
+      `You are answering a job application chatbot question on my behalf. Answer in first person, 1-3 short natural sentences, plain text, no markdown, no invented projects. Never use the word "MERN" (say "full-stack" instead), and refer to my internship as Software Developer Intern. If the question expects a number, answer with just the number.\n\nCandidate Profile:\n${contextText}\n\nQuestion: ${questionText}`
     );
     return llmText || GENERIC_ANSWER;
   }

@@ -180,6 +180,8 @@ Rules:
 - Sound like a real, thoughtful early-career engineer writing directly to a founder/hiring manager.
 - Be specific and impactful: mention one concrete detail from the company/job description below if available, and connect it to my actual skills/background.
 - Plain conversational text only. No greeting header ("Dear..."), no sign-off, no bullet points, no markdown, no em-dashes, and NO AI clichés ("thrilled", "aligns seamlessly", "testament", "delve", "passionate about leveraging").
+- NEVER use the word "MERN" (say "full-stack" instead). Refer to my internship as "${/full[\s-]*stack/i.test(title || '') ? 'Full Stack Developer Intern' : 'Software Developer Intern'}".
+- Do NOT guess whether the role is in-office or remote unless the job snippet explicitly says so.
 - Only state facts, skills, and experience actually present in the candidate profile below; NEVER invent specific past projects, dashboards, or companies. Skip irrelevant school hobbies.
 
 Candidate profile:
