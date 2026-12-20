@@ -3,7 +3,7 @@
  * Verifies JD fit JSON parsing, dealbreaker rules, and smart option picking offline.
  */
 const assert = require('assert');
-const { parseFitScoreJson, quickDealbreakerCheck, scoreJobFit, pickOptionSmart } = require('./llm-helpers');
+const { parseFitScoreJson, quickDealbreakerCheck, scoreJobFit, pickOptionSmart, createLLMRouter } = require('./llm-helpers');
 
 // ---- JSON parsing & fail-open behavior ----
 assert.deepStrictEqual(
@@ -78,6 +78,83 @@ assert.strictEqual(quickDealbreakerCheck('Full Stack Developer', '0-2 years MERN
   const noJd = await scoreJobFit({ title: 'Software Engineer', jdText: 'short' }, { CV, minFitScore: 5 });
   assert.strictEqual(noJd.apply, false);
   assert.strictEqual(noJd.review, true);
+
+  // ---- multi-provider LLM router ----
+  const calls = [];
+  let clock = 1000;
+  const makeResp = (status, body, headers = {}) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (k) => headers[String(k).toLowerCase()] || null },
+    json: async () => body,
+  });
+
+  const router = createLLMRouter({
+    groqKey: 'g-test',
+    groqModel: 'openai/gpt-oss-120b',
+    groqFastModel: 'openai/gpt-oss-20b',
+    nvidiaKey: 'n-test',
+    nvidiaModel: 'z-ai/glm-5.3-flash',
+    geminiKey: 'm-test',
+    geminiModel: 'gemini-3.8-flash',
+    now: () => clock,
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body || '{}');
+      calls.push({ url, model: body.model || 'gemini', headers: init.headers });
+      if (url.includes('groq.com') && body.model === 'openai/gpt-oss-20b') {
+        return makeResp(429, {}, { 'retry-after': '10' });
+      }
+      if (url.includes('nvidia.com')) {
+        return makeResp(200, { choices: [{ message: { content: 'from-nvidia' } }] });
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return makeResp(200, { candidates: [{ content: { parts: [{ text: 'from-gemini' }] } }] });
+      }
+      return makeResp(200, { choices: [{ message: { content: 'from-groq-120b' } }] });
+    },
+  });
+
+  assert.deepStrictEqual(router.getChain(true), [
+    'groq:openai/gpt-oss-20b',
+    'nvidia:z-ai/glm-5.3-flash',
+    'gemini:gemini-3.8-flash',
+    'groq:openai/gpt-oss-120b',
+  ]);
+  assert.deepStrictEqual(router.getChain(false), [
+    'groq:openai/gpt-oss-120b',
+    'gemini:gemini-3.8-flash',
+    'nvidia:z-ai/glm-5.3-flash',
+    'groq:openai/gpt-oss-20b',
+  ]);
+
+  // fast call: Groq 20b returns 429 -> falls back to NVIDIA GLM Flash
+  assert.strictEqual(await router.askLLM('score this', { fast: true }), 'from-nvidia');
+  assert.strictEqual(calls.length, 2);
+
+  // next fast call within cooldown skips Groq 20b directly and hits NVIDIA
+  assert.strictEqual(await router.askLLM('score again', { fast: true }), 'from-nvidia');
+  assert.strictEqual(calls.length, 3);
+  assert.ok(calls[2].url.includes('nvidia.com'));
+
+  // smart call uses Groq 120b first
+  assert.strictEqual(await router.askLLM('write letter', { fast: false }), 'from-groq-120b');
+
+  // Gemini fallback sends key in x-goog-api-key header, never in URL query string
+  const gemCalls = [];
+  const gemRouter = createLLMRouter({
+    groqKey: 'bad-key',
+    geminiKey: 'm-test',
+    geminiModel: 'gemini-3.8-flash',
+    fetchImpl: async (url, init) => {
+      gemCalls.push({ url, headers: init.headers });
+      if (url.includes('groq.com')) return makeResp(401, {});
+      return makeResp(200, { candidates: [{ content: { parts: [{ text: 'ok-gem' }] } }] });
+    },
+  });
+  assert.strictEqual(await gemRouter.askLLM('hi', { fast: true }), 'ok-gem');
+  assert.strictEqual(gemCalls.length, 2); // 401 pauses entire groq provider (skips 120b)
+  assert.ok(!gemCalls[1].url.includes('key='));
+  assert.strictEqual(gemCalls[1].headers['x-goog-api-key'], 'm-test');
 
   console.log('llm-helpers: all checks passed');
 })();

@@ -1,16 +1,22 @@
 import axios from 'axios';
+import config from './config.js';
+
+const nvidiaKey = config.nvidiaKey;
+if (!nvidiaKey) {
+  throw new Error('NVIDIA_KEY is missing in .env');
+}
 
 const invokeUrl = "https://integrate.api.nvidia.com/v1/chat/completions";
 const stream = true;
 
 const headers = {
-  "Authorization": `Bearer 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`,
+  "Authorization": `Bearer ${nvidiaKey}`,
   "Accept": stream ? "text/event-stream" : "application/json"
 };
 
 async function main() {
   const payload = {
-    model: "z-ai/glm-5.3-flash",
+    model: config.nvidiaModel || "z-ai/glm-5.3-flash",
     max_tokens: 1024,
     stream: stream,
     temperature: 0.5,

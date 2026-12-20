@@ -69,6 +69,7 @@
       'senior', 'sr.', 'sr ', 'staff', 'principal', 'director', 'manager', 'lead', 'architect', 'head of', 'vp', 'chief',
       'sde-2', 'sde 2', 'sde-3', 'sde 3', 'mid-level', 'mid level', 'devops',
       'data engineer', 'qa', 'test', 'designer', 'sales', 'marketing',
+      'telecom', 'field', 'mechanical', 'civil', 'electrical', 'maintenance', 'site engineer', 'instrumentation', 'chemical',
       '.net', 'c#', 'php', 'ruby', 'golang', 'ios', 'android native', 'flutter',
     ],
   };
@@ -323,6 +324,10 @@ ${CV.profileContext || JSON.stringify(CV)}`;
     log(`SEARCH mode. Seen so far: ${state.seen.length} jobs. After Apply is clicked the form opens in a NEW TAB — paste this file again in that tab's console.`);
 
     while (true) {
+      if (/additional verification required|just a moment\.\.\.|verify you are human/i.test((document.body.innerText || '').slice(0, 2000) + ' ' + (document.title || ''))) {
+        log('DOM_HEALTH: CLOUDFLARE_CHALLENGE detected — stopping run cleanly.');
+        return;
+      }
       const cards = [...document.querySelectorAll(SELECTORS.jobCards)].filter(visible);
       let next = null;
 
@@ -347,7 +352,8 @@ ${CV.profileContext || JSON.stringify(CV)}`;
         log((!cards.length ? 'DOM_HEALTH: ' : '') + `(this page: ${cards.length} cards, 0 match — sample: ${sample})`);
         const nextBtn = document.querySelector(SELECTORS.nextPage);
         if (nextBtn && visible(nextBtn)) {
-          log('🌐 Next results page… (Indeed paginates with a full page load — PASTE THE SCRIPT AGAIN when it loads)');
+          log('🌐 Next results page — pausing 6-12s to avoid rate limits…');
+          await sleep(6000 + Math.random() * 6000);
           nextBtn.click();
           return;
         }
@@ -414,6 +420,16 @@ ${CV.profileContext || JSON.stringify(CV)}`;
       if (!applyBtn) { log('  ⚠ no Apply button in pane (external job?) — next.'); continue; }
       if (SELECTORS.alreadyApplied.test(applyBtn.textContent.trim())) { log('  already applied — next.'); continue; }
 
+      const cardCompany = (next.card.querySelector('[data-testid="company-name"], .companyName')?.textContent || '').trim();
+      const cardSalary = (next.card.querySelector('[class*="salary" i], [data-testid*="salary" i]')?.textContent || '').trim();
+      log('JOB_META:' + JSON.stringify({
+        title: next.title,
+        company: cardCompany,
+        link: next.link.href,
+        salary: cardSalary,
+        jd: (jdPane?.innerText || '').slice(0, 1200),
+        fit: '',
+      }));
       log(`  🖱 clicking Apply — the form opens in a NEW TAB. Switch to that tab and PASTE THIS FILE AGAIN in ITS console.`);
       await sleep(1500);
       applyBtn.click();

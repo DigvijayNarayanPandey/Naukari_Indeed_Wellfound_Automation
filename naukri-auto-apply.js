@@ -246,23 +246,24 @@
       /\bgraduate\s+engineer\s+trainee\b/,
       /\btrainee\s+(?:software\s+)?(?:developer|engineer)\b/,
     ];
-    const excluded = /\b(?:senior|staff|principal|director|manager|lead|devops|qa|test|designer|sales|marketing|advocate)\b/;
+    const excluded = /\b(?:senior|staff|principal|director|manager|lead|devops|qa|test|designer|sales|marketing|advocate|telecom|field|mechanical|civil|electrical|maintenance|site\s+engineer|instrumentation|chemical)\b/;
     return allowed.some((pattern) => pattern.test(normalized)) && !excluded.test(normalized);
   }
 
-  function postedWithin24Hours(text) {
+  function postedWithin7Days(text) {
     const posted = String(text || '').match(
-      /(?:^|[\r\n|•]|\bposted\b\s*:?\s*)(just now|today|(?:a few|few|a couple of|a|an)\s+(?:minutes?|mins?|hours?|hrs?)\s+ago|\d+(?:\.\d+)?\s*(?:minutes?|mins?|hours?|hrs?)\s+ago)\b/i,
+      /(?:^|[\r\n|•]|\bposted\b\s*:?\s*)(just now|today|(?:a few|few|a couple of|a|an)\s+(?:minutes?|mins?|hours?|hrs?|days?)\s+ago|\d+(?:\.\d+)?\s*(?:minutes?|mins?|hours?|hrs?|days?)\s+ago)\b/i,
     );
     if (!posted) return false;
-    if (/^(just now|today|(?:a few|few|a couple of|a|an)\s+(?:minutes?|mins?|hours?|hrs?)\s+ago)$/i.test(posted[1])) {
+    if (/^(just now|today|(?:a few|few|a couple of|a|an)\s+(?:minutes?|mins?|hours?|hrs?|days?)\s+ago)$/i.test(posted[1])) {
       return true;
     }
 
-    const age = posted[1].match(/(\d+(?:\.\d+)?)\s*(minutes?|mins?|hours?|hrs?)/i);
+    const age = posted[1].match(/(\d+(?:\.\d+)?)\s*(minutes?|mins?|hours?|hrs?|days?)/i);
     if (!age) return false;
-    const minutes = Number(age[1]) * (/hours?|hrs?/i.test(age[2]) ? 60 : 1);
-    return minutes < 24 * 60;
+    const unit = age[2].toLowerCase();
+    const minutes = Number(age[1]) * (unit.startsWith('d') ? 24 * 60 : unit.startsWith('h') ? 60 : 1);
+    return minutes < 7 * 24 * 60;
   }
 
   function experienceWithinTwoYears(text) {
@@ -670,7 +671,7 @@
       const title = link.textContent.replace(/\s+/g, ' ').trim();
       const cleanHref = link.href.split('?')[0];
       if (state[SEEN_KEY].includes(link.href) || state[SEEN_KEY].includes(cleanHref)) { nSeen++; continue; }
-      if (!postedWithin24Hours(card.innerText || card.textContent || '')) {
+      if (!postedWithin7Days(card.innerText || card.textContent || '')) {
         nAgeFiltered++;
         continue;
       }
@@ -692,7 +693,8 @@
       log(`(this page: ${cards.length} cards — ${nSeen} already seen, ${nAgeFiltered} older/unknown age, ${nExperienceFiltered} over 2 years/unknown experience, ${nFiltered} title-filtered; sample: ${sample})`);
       const nextBtn = findButtonByText(document, SELECTORS.nextPageText);
       if (nextBtn) {
-        log('🌐 Next results page — the page will reload. PASTE THE SCRIPT AGAIN when it loads.');
+        log('🌐 Next results page — waiting briefly before loading next page.');
+        await sleep(5000 + Math.random() * 5000);
         popup.close();
         nextBtn.click();
         return;
@@ -703,8 +705,11 @@
 
     const company = (job.card.querySelector('a.comp-name, [class*="comp-name" i]')?.textContent || '').replace(/\s+/g, ' ').trim();
     const salary = (job.card.querySelector('[class*="sal" i], [title*="PA" i], [title*="Lacs" i]')?.textContent || '').replace(/\s+/g, ' ').trim();
+    job.company = company;
+    job.salary = salary;
     state[SEEN_KEY].push(job.href);
     saveState();
+    log('JOB_META:' + JSON.stringify({ title: job.title, company, link: job.href, salary, jd: '', fit: '' }));
     log(`▶ Applying: ${job.title}${company ? ' @ ' + company : ''} | ${job.href}${salary ? ' | ' + salary : ''}`);
     job.card.scrollIntoView({ block: 'center' });
 

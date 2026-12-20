@@ -21,7 +21,7 @@ function loadFunction(name) {
   return vm.runInNewContext(`(${source.slice(start, end)})`, { CV: {} });
 }
 
-const postedWithin24Hours = loadFunction('postedWithin24Hours');
+const postedWithin7Days = loadFunction('postedWithin7Days');
 for (const [label, expected] of [
   ['Posted: Just now', true],
   ['Posted: Today', true],
@@ -35,15 +35,22 @@ for (const [label, expected] of [
   ['Software Engineer\nAcme\n0-2 Yrs\nBengaluru\nToday\nSave', true],
   ['Software Developer\nAcme\n0-1 Yrs\n5 hours ago\nSave', true],
   ['Software Developer\nAcme\n0-1 Yrs\na few hours ago\nSave', true],
-  ['Posted: 24 hours ago', false],
-  ['24 hours ago\nSave', false],
-  ['Posted: 1 day ago', false],
-  ['1 day ago\nSave', false],
-  ['Posted: 2 days ago', false],
+  ['Posted: 24 hours ago', true],
+  ['24 hours ago\nSave', true],
+  ['Posted: 1 day ago', true],
+  ['1 day ago\nSave', true],
+  ['Posted: 6 days ago', true],
+  ['6 days ago\nSave', true],
+  ['a few days ago\nSave', true],
+  ['Posted: 7 days ago', false],
+  ['7 days ago\nSave', false],
+  ['Posted: 8 days ago', false],
+  ['Posted: 1 week ago', false],
+  ['Posted: 2 days ago', true],
   ['Updated 2 hours ago', false],
   ['No posting age shown', false],
 ]) {
-  assert.strictEqual(postedWithin24Hours(label), expected, label);
+  assert.strictEqual(postedWithin7Days(label), expected, label);
 }
 
 const matchesTargetRole = loadFunction('matchesTargetRole');
@@ -72,6 +79,7 @@ for (const [title, expected] of [
   ['AI Engineer', false],
   ['Mobile Developer', false],
   ['Senior Software Engineer', false],
+  ['Graduate Engineer Trainee - Telecom (Field Role)', false],
   ['Marketing Intern', false],
   ['QA Intern', false],
   ['Sales Trainee', false],

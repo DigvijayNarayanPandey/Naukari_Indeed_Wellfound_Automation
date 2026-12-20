@@ -74,6 +74,8 @@ const geminiModel = g('GEMINI_MODEL', 'gemini-3.8-flash');
 const groqKey = g('GROQ_KEY');
 const groqModel = g('GROQ_MODEL', 'openai/gpt-oss-120b');
 const groqFastModel = g('GROQ_FAST_MODEL', 'openai/gpt-oss-20b');
+const nvidiaKey = g('NVIDIA_KEY');
+const nvidiaModel = g('NVIDIA_MODEL', 'z-ai/glm-5.3-flash');
 const minFitScore = Number(g('MIN_FIT_SCORE', '5')) || 5;
 const alertWebhookUrl = g('ALERT_WEBHOOK_URL');
 const naukriProfileUrl = g('NAUKRI_PROFILE_URL', 'https://www.naukri.com/mnjuser/profile');
@@ -82,4 +84,4 @@ const naukriProfileUrl = g('NAUKRI_PROFILE_URL', 'https://www.naukri.com/mnjuser
 const resumePath = path.resolve(__dirname, g('RESUME_FILE', 'Ankit Baghel.pdf'));
 const resumeAltPath = g('RESUME_ALT_FILE') ? path.resolve(__dirname, g('RESUME_ALT_FILE')) : '';
 
-module.exports = { CV, CREDS, geminiKey, geminiModel, groqKey, groqModel, groqFastModel, minFitScore, alertWebhookUrl, naukriProfileUrl, resumePath, resumeAltPath };
+module.exports = { CV, CREDS, geminiKey, geminiModel, groqKey, groqModel, groqFastModel, nvidiaKey, nvidiaModel, minFitScore, alertWebhookUrl, naukriProfileUrl, resumePath, resumeAltPath };

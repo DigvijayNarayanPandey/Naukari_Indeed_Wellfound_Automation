@@ -180,10 +180,170 @@ async function notifyAlert(title, message, { webhookUrl = '', desktop = false } 
   }
 }
 
+function parseRetryAfterMs(res) {
+  const raw = res?.headers?.get?.('retry-after');
+  if (!raw) return 0;
+  const secs = Number(raw);
+  if (Number.isFinite(secs) && secs > 0) return Math.min(secs * 1000, 5 * 60 * 1000);
+  return 0;
+}
+
+/**
+ * Create a resilient multi-provider LLM router with best-use-case ordering,
+ * per-request timeouts, HTTP status validation, and cooldown circuit breaking.
+ *
+ * Routing strategy:
+ *  - fast (JD fit JSON, option picking): Groq 20b -> NVIDIA GLM Flash -> Gemini Flash -> Groq 120b
+ *  - smart (cover letters, open-ended):  Groq 120b -> Gemini Flash -> NVIDIA GLM Flash -> Groq 20b
+ */
+function createLLMRouter({
+  groqKey = '',
+  groqModel = 'openai/gpt-oss-120b',
+  groqFastModel = 'openai/gpt-oss-20b',
+  nvidiaKey = '',
+  nvidiaModel = 'z-ai/glm-5.3-flash',
+  geminiKey = '',
+  geminiModel = 'gemini-3.8-flash',
+  timeoutMs = 15000,
+  fetchImpl = globalThis.fetch,
+  log = () => {},
+  now = () => Date.now(),
+} = {}) {
+  // Cooldown expiry timestamps keyed by "provider" (auth/outage) or "provider:model" (429/404).
+  const cooldowns = new Map();
+
+  function isCoolingDown(provider, model) {
+    const t = now();
+    const provUntil = cooldowns.get(provider) || 0;
+    const modelUntil = cooldowns.get(`${provider}:${model}`) || 0;
+    return Math.max(provUntil, modelUntil) > t;
+  }
+
+  function setCooldown(key, ms) {
+    if (ms > 0) cooldowns.set(key, now() + ms);
+  }
+
+  function buildChain(fast) {
+    const groqFast = groqKey ? { provider: 'groq', model: groqFastModel || 'openai/gpt-oss-20b', kind: 'openai', url: 'https://api.groq.com/openai/v1/chat/completions', key: groqKey } : null;
+    const groqSmart = groqKey ? { provider: 'groq', model: groqModel || 'openai/gpt-oss-120b', kind: 'openai', url: 'https://api.groq.com/openai/v1/chat/completions', key: groqKey } : null;
+    const nvidia = nvidiaKey ? { provider: 'nvidia', model: nvidiaModel || 'z-ai/glm-5.3-flash', kind: 'openai', url: 'https://integrate.api.nvidia.com/v1/chat/completions', key: nvidiaKey, stream: false } : null;
+    const gemini = geminiKey ? { provider: 'gemini', model: geminiModel || 'gemini-3.8-flash', kind: 'gemini', key: geminiKey } : null;
+
+    const ordered = fast
+      ? [groqFast, nvidia, gemini, groqSmart]
+      : [groqSmart, gemini, nvidia, groqFast];
+
+    const seen = new Set();
+    return ordered.filter((p) => {
+      if (!p) return false;
+      const id = `${p.provider}:${p.model}`;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+  }
+
+  async function callProvider(target, prompt, { fast = false } = {}) {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    const temperature = fast ? 0.1 : 0.25;
+    const maxTokens = fast ? 1024 : 1536;
+    try {
+      let res;
+      if (target.kind === 'gemini') {
+        res = await fetchImpl(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(target.model)}:generateContent`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': target.key,
+            },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: { temperature, maxOutputTokens: maxTokens },
+            }),
+            signal: controller?.signal,
+          }
+        );
+      } else {
+        const body = {
+          model: target.model,
+          messages: [{ role: 'user', content: prompt }],
+          temperature,
+          max_tokens: maxTokens,
+        };
+        if (target.stream === false) body.stream = false;
+        res = await fetchImpl(target.url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${target.key}`,
+          },
+          body: JSON.stringify(body),
+          signal: controller?.signal,
+        });
+      }
+
+      if (!res.ok) {
+        const status = res.status;
+        const id = `${target.provider}:${target.model}`;
+        if (status === 429) {
+          const waitMs = parseRetryAfterMs(res) || 60 * 1000;
+          setCooldown(id, waitMs);
+          return { text: '', error: `HTTP 429 (cooldown ${Math.round(waitMs / 1000)}s)` };
+        }
+        if (status === 401 || status === 403) {
+          setCooldown(target.provider, 30 * 60 * 1000);
+          return { text: '', error: `HTTP ${status} auth error (provider paused 30m)` };
+        }
+        if (status === 404) {
+          setCooldown(id, 30 * 60 * 1000);
+          return { text: '', error: `HTTP 404 model not found (paused 30m)` };
+        }
+        setCooldown(id, 20 * 1000);
+        return { text: '', error: `HTTP ${status} (cooldown 20s)` };
+      }
+
+      const data = await res.json();
+      const text = target.kind === 'gemini'
+        ? data?.candidates?.[0]?.content?.parts?.map((p) => p?.text || '').join('').trim()
+        : String(data?.choices?.[0]?.message?.content || '').trim();
+      if (!text) return { text: '', error: 'empty response' };
+      return { text, error: '' };
+    } catch (e) {
+      const id = `${target.provider}:${target.model}`;
+      const isTimeout = e?.name === 'AbortError' || /timeout|aborted/i.test(String(e?.message || e));
+      setCooldown(id, isTimeout ? 30 * 1000 : 20 * 1000);
+      return { text: '', error: isTimeout ? `timeout after ${timeoutMs}ms` : String(e?.message || e).slice(0, 80) };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function askLLM(prompt, { fast = false } = {}) {
+    const chain = buildChain(fast);
+    for (const target of chain) {
+      if (isCoolingDown(target.provider, target.model)) continue;
+      const { text, error } = await callProvider(target, prompt, { fast });
+      if (text) return text;
+      log(`  (${target.provider}:${target.model} failed: ${error})`);
+    }
+    return '';
+  }
+
+  return {
+    askLLM,
+    hasProvider: Boolean(groqKey || nvidiaKey || geminiKey),
+    getChain: (fast = false) => buildChain(fast).map((p) => `${p.provider}:${p.model}`),
+  };
+}
+
 module.exports = {
   parseFitScoreJson,
   quickDealbreakerCheck,
   scoreJobFit,
   pickOptionSmart,
   notifyAlert,
+  createLLMRouter,
 };

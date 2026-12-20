@@ -14,10 +14,10 @@
  */
 const path = require('path');
 const fs = require('fs');
-const { CV, geminiKey, geminiModel, groqKey, groqModel, groqFastModel, minFitScore, alertWebhookUrl, resumePath: RESUME_PATH } = require('./config'); // personal data from .env
+const { CV, geminiKey, geminiModel, groqKey, groqModel, groqFastModel, nvidiaKey, nvidiaModel, minFitScore, alertWebhookUrl, resumePath: RESUME_PATH } = require('./config'); // personal data from .env
 const { minimizeBrowserWindows, hideBrowserWindows, SHOW_FLAG } = require('./window-utils');
 const { applyExternal } = require('./external-apply'); // "Apply on company site" jobs, driven from Node
-const { scoreJobFit, pickOptionSmart, notifyAlert } = require('./llm-helpers');
+const { scoreJobFit, pickOptionSmart, notifyAlert, createLLMRouter } = require('./llm-helpers');
 // stealth patches the fingerprint leaks reCAPTCHA uses to flag automation; falls back to plain playwright
 let chromium;
 try {
@@ -92,9 +92,13 @@ const SITES = {
       'https://wellfound.com/role/l/software-engineer/india',
       'https://wellfound.com/role/r/software-engineer',
       'https://wellfound.com/role/r/backend-engineer',
+      'https://wellfound.com/role/r/ai-engineer',
+      'https://wellfound.com/role/r/backend-developer',
       'https://wellfound.com/role/r/full-stack-engineer',
-      'https://wellfound.com/role/r/frontend-engineer',
-      'https://wellfound.com/role/r/mobile-engineer',
+      'https://wellfound.com/role/r/full-stack-developer',
+      'https://wellfound.com/role/r/frontend-developer',
+      'https://wellfound.com/role/r/node-developer',
+      'https://wellfound.com/role/r/react-developer',
     ],
     loginUrl: 'https://wellfound.com/login',
     // Wellfound's own record of what was submitted. Checked after every live apply:
@@ -116,14 +120,14 @@ const SITES = {
     // collides with the hourly refresh on .naukri-chrome-profile. Re-copy if it logs out.
     profile: '.naukri-apply-profile',
     searches: [
-      'https://www.naukri.com/full-stack-developer-jobs?experience=1&jobAge=1',
-      'https://www.naukri.com/software-developer-jobs?experience=1&jobAge=1',
-      'https://www.naukri.com/software-engineer-jobs?experience=1&jobAge=1',
-      'https://www.naukri.com/frontend-developer-jobs?experience=1&jobAge=1',
-      'https://www.naukri.com/backend-developer-jobs?experience=1&jobAge=1',
-      'https://www.naukri.com/graduate-engineer-trainee-jobs?experience=0&jobAge=1',
-      'https://www.naukri.com/trainee-software-developer-jobs?experience=0&jobAge=1',
-      'https://www.naukri.com/software-developer-intern-jobs?experience=0&jobAge=1',
+      'https://www.naukri.com/full-stack-developer-jobs?experience=1&jobAge=7',
+      'https://www.naukri.com/software-developer-jobs?experience=1&jobAge=7',
+      'https://www.naukri.com/software-engineer-jobs?experience=1&jobAge=7',
+      'https://www.naukri.com/frontend-developer-jobs?experience=1&jobAge=7',
+      'https://www.naukri.com/backend-developer-jobs?experience=1&jobAge=7',
+      'https://www.naukri.com/graduate-engineer-trainee-jobs?experience=0&jobAge=7',
+      'https://www.naukri.com/trainee-software-developer-jobs?experience=0&jobAge=7',
+      'https://www.naukri.com/software-developer-intern-jobs?experience=0&jobAge=7',
     ],
     loginUrl: 'https://www.naukri.com/nlogin/login',
     // inject only on search pages (…-jobs…), never into the job popup the script drives itself
@@ -167,8 +171,8 @@ const log = (msg) => console.log(`[${new Date().toLocaleString()}] [${SITE_ARG}]
 
 // ======== CSV log of every submitted application (created once, appended forever) ========
 const CSV_FILE = path.join(__dirname, 'applications.csv');
-const SKILLS = ['JavaScript', 'TypeScript', 'Python', 'Java', 'React', 'Next.js', 'React Native', 'Node.js',
-  'Express', 'FastAPI', 'MongoDB', 'PostgreSQL', 'Redis', 'GraphQL', 'WebSockets', 'Docker', 'Kubernetes',
+const SKILLS = ['JavaScript', 'TypeScript', 'Python', 'Java', 'React', 'Next.js', 'Mocroservices', 'Node.js', 'springboot',
+  'Express', 'FastAPI', 'MongoDB', 'PostgreSQL', 'Redis', 'GraphQL', 'WebSockets', 'Docker', 'Kubernetes', 'RESTAPIs', 'RestfulAPI', 'C/C++', 'Data Structues and Algorithms', 'DSA', 'Software Development Life Cycle', 'SDLC', 'Database Management System', 'Git', 'GitHub', 'Verson Control',
   'GCP', 'AWS', 'CI/CD', 'LangChain', 'LangGraph', 'RAG', 'LLM', 'GenAI', 'Machine Learning', 'MCP', 'Pinecone', 'FAISS'];
 const matchSkills = (t) => { const l = t.toLowerCase(); return SKILLS.filter((s) => l.includes(s.toLowerCase())).join('; '); };
 const csvRow = (vals) => vals.map((v) => '"' + String(v || '').replace(/"/g, '""').replace(/\s+/g, ' ').trim() + '"').join(',') + '\n';
@@ -318,49 +322,19 @@ const persistSeen = (key) => {
   const isBusy = (p) => p.evaluate('!!window.__aaBusy').catch(() => false);
 
   let domHealthWarnings = 0;
+  let challengeBlocked = false;
 
-  async function askLLM(prompt, { fast = false } = {}) {
-    if (groqKey) {
-      try {
-        const model = fast ? (groqFastModel || 'openai/gpt-oss-20b') : (groqModel || 'openai/gpt-oss-120b');
-        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${groqKey}`,
-          },
-          body: JSON.stringify({
-            model,
-            messages: [{ role: 'user', content: prompt }],
-            temperature: 0.2,
-          }),
-        });
-        const data = await res.json();
-        const text = data?.choices?.[0]?.message?.content?.trim();
-        if (text) return text;
-      } catch (e) {
-        log(`  (Groq call failed: ${String(e.message || e).slice(0, 80)})`);
-      }
-    }
-    if (geminiKey) {
-      try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel || 'gemini-3.8-flash'}:generateContent?key=${geminiKey}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
-          }
-        );
-        const data = await res.json();
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (text) return text;
-      } catch (e) {
-        log(`  (Gemini call failed: ${String(e.message || e).slice(0, 80)})`);
-      }
-    }
-    return '';
-  }
+  const llmRouter = createLLMRouter({
+    groqKey,
+    groqModel,
+    groqFastModel,
+    nvidiaKey,
+    nvidiaModel,
+    geminiKey,
+    geminiModel,
+    log,
+  });
+  const askLLM = (prompt, opts) => llmRouter.askLLM(prompt, opts);
 
   function buildInjection() {
     const remaining = Math.max(0, TARGET - submitted);
@@ -396,14 +370,13 @@ const persistSeen = (key) => {
       page = await context.newPage();
       VERIFY_PAGES.add(page);
       await page.goto(site.appliedListUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      // Wait for actual application rows (not just the static "Ongoing"/"Archived" tab headers).
       await page.waitForFunction(
-        () => /Ongoing|Archived|No applications/i.test(document.body.innerText),
+        () => document.querySelectorAll('a[href*="/jobs/applications/"]').length > 2 ||
+          /No applications yet|You haven.t applied/i.test(document.body.innerText),
         { timeout: 30000 }
       ).catch(() => { });
-      await page.waitForTimeout(2500);
-      // Applied rows link as /jobs/applications/<applicationId>-<jobId>; the job id is
-      // the second number. An earlier version matched /jobs/<digits>, which never fires
-      // on this page and silently seeded nothing.
+      await page.waitForTimeout(2000);
       return await page.evaluate(() =>
         [...new Set([...document.querySelectorAll('a[href*="/jobs/applications/"]')]
           .map((a) => (a.getAttribute('href') || '').match(/\/jobs\/applications\/\d+-(\d+)/))
@@ -421,36 +394,38 @@ const persistSeen = (key) => {
     if (!site.appliedListUrl || !job || !context) return 'unknown';
     let page;
     try {
-      // The browser context is taken from the caller's page: `ctx` is created inside
-      // session() and is not in scope here, which made every verification throw
-      // "ctx is not defined" and report a real application as unverified.
       page = await context.newPage();
       VERIFY_PAGES.add(page);
-      await page.goto(site.appliedListUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
-      // the list is client-rendered; wait for a row to exist rather than a fixed sleep
-      await page.waitForFunction(
-        () => /Ongoing|Archived|No applications/i.test(document.body.innerText),
-        { timeout: 30000 }
-      ).catch(() => { });
-      await page.waitForTimeout(2500);
       const id = ((job.link || '').match(/\/jobs\/(\d+)/) || [])[1] || '';
       const company = (job.company || '').trim();
-      return await page.evaluate(([id, company]) => {
-        const html = document.body.innerHTML;
-        const text = document.body.innerText;
-        if (!/Ongoing|Archived|No applications/i.test(text)) return 'unknown'; // page never rendered
-        // The job id is the strongest signal; the company name is the fallback for
-        // rows that link by slug only.
-        if (id && html.includes(id)) return 'verified';
-        // Plain substring match: a company name is literal text, and building a
-        // regex from it only invited escaping bugs.
-        if (company.length > 2 && text.toLowerCase().includes(company.toLowerCase())) return 'verified';
-        if (!id && !company) return 'unknown'; // nothing to match on
-        return 'missing';
-      }, [id, company]);
+      const checkOnce = async (waitMs) => {
+        await page.goto(site.appliedListUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+        await page.waitForFunction(
+          () => [...document.querySelectorAll('a[href*="/jobs/applications/"]')].some((a) => /\/jobs\/applications\/\d+-\d+/.test(a.getAttribute('href') || '')) ||
+            /No applications yet|You haven.t applied/i.test(document.body.innerText),
+          { timeout: 30000 }
+        ).catch(() => { });
+        await page.waitForTimeout(waitMs);
+        return page.evaluate(([id, company]) => {
+          const links = [...document.querySelectorAll('a[href*="/jobs/applications/"]')]
+            .map((a) => a.getAttribute('href') || '')
+            .filter((h) => /\/jobs\/applications\/\d+-\d+/.test(h));
+          const text = document.body.innerText;
+          if (!links.length && !/No applications yet|You haven.t applied/i.test(text)) return 'unknown';
+          if (id && links.some((h) => h.endsWith('-' + id) || h.includes('-' + id + '?'))) return 'verified';
+          if (company.length > 2 && text.toLowerCase().includes(company.toLowerCase())) return 'verified';
+          if (!id && !company) return 'unknown';
+          return 'missing';
+        }, [id, company]);
+      };
+      let status = await checkOnce(3000);
+      if (status === 'missing') {
+        // Give Wellfound's backend a moment to index the newly submitted application, then retry once.
+        await page.waitForTimeout(8000);
+        status = await checkOnce(3000);
+      }
+      return status;
     } catch (e) {
-      // Say why. A bare "unavailable" gave no way to tell a slow page from a tab that
-      // had been closed out from under the check.
       log(`  (verification error: ${String(e.message || e).split('\n')[0].slice(0, 90)})`);
       return 'unknown';
     } finally {
@@ -481,12 +456,36 @@ const persistSeen = (key) => {
       const clean = text.replace(/%c\[auto-apply\]\s*\S*/, '').trim();
       log('  ' + clean.slice(0, 160));
 
+      if (/CLOUDFLARE_CHALLENGE/.test(clean)) {
+        challengeBlocked = true;
+        page.screenshot({ path: path.join(__dirname, `dom-health-${SITE_ARG}.png`) }).catch(() => { });
+        notifyAlert(`Auto-Apply [${SITE_ARG}] verification required`, 'Challenge detected — stopping run cleanly so the account is not rate-limited.', { webhookUrl: alertWebhookUrl, desktop: true });
+      }
       if (/DOM_HEALTH:/.test(clean)) {
         domHealthWarnings++;
         page.screenshot({ path: path.join(__dirname, `dom-health-${SITE_ARG}.png`) }).catch(() => { });
         if (domHealthWarnings === 2) {
           notifyAlert(`Auto-Apply [${SITE_ARG}] DOM warning`, clean, { webhookUrl: alertWebhookUrl, desktop: SCHEDULED });
         }
+      }
+
+      // Structured metadata emitted synchronously by site scripts right before submitting (eliminates setTimeout races).
+      if (clean.startsWith('JOB_META:')) {
+        try {
+          const meta = JSON.parse(clean.slice('JOB_META:'.length).trim());
+          const jdBody = String(meta.jd || '');
+          const fitPrefix = meta.fit ? `[Fit ${meta.fit}] ` : lastFitNote;
+          pendingJob = {
+            title: String(meta.title || pendingJob?.title || '').trim(),
+            company: String(meta.company || pendingJob?.company || '').trim(),
+            link: String(meta.link || pendingJob?.link || '').trim(),
+            salary: String(meta.salary || pendingJob?.salary || '').trim(),
+            skills: matchSkills(`${meta.title || ''} ${jdBody}`),
+            jd: (jdBody.startsWith('[Fit ') ? '' : fitPrefix) + jdBody,
+          };
+          lastFitNote = '';
+        } catch (e) { }
+        return;
       }
 
       if (/JD fit skip/.test(clean)) skippedFit++;
@@ -601,9 +600,9 @@ const persistSeen = (key) => {
   // exhausted, page wedged, crash) — the caller then closes and reopens the browser.
   async function session() {
     const ctx = await launch();
-    // Run LLM calls in Node so browser CSP/CORS never blocks Groq/Gemini requests.
-    const llmFast = (groqKey || geminiKey) ? (p) => askLLM(p, { fast: true }) : null;
-    const llmSmart = (groqKey || geminiKey) ? (p) => askLLM(p, { fast: false }) : null;
+    // Run LLM calls in Node so browser CSP/CORS never blocks requests and NVIDIA_KEY stays server-side.
+    const llmFast = llmRouter.hasProvider ? (p) => askLLM(p, { fast: true }) : null;
+    const llmSmart = llmRouter.hasProvider ? (p) => askLLM(p, { fast: false }) : null;
     if (llmSmart) {
       await ctx.exposeFunction('__aaAskLLM', llmSmart).catch(() => { });
     }
@@ -640,17 +639,34 @@ const persistSeen = (key) => {
       await mainPage.goto(site.searches[searchIdx] || site.searches[0], { waitUntil: 'domcontentloaded', timeout: 60000 });
       // not logged in? every flow needs a session — bail with a clear message
       await mainPage.waitForTimeout(8000);
-      const bodyText = await mainPage.evaluate('document.body.innerText.slice(0, 3000)').catch(() => '');
-      if (/sign in|log in to continue|create an account|verify you are human/i.test(bodyText) && !/sign out/i.test(bodyText)) {
-        const warnMsg = 'WARNING: page looks logged-out or bot-checked. If runs keep finding 0 jobs, run: node auto-apply-runner.js ' + SITE_ARG + ' login';
+      const authState = await mainPage.evaluate(() => {
+        const text = (document.body.innerText || '').slice(0, 3000);
+        const title = document.title || '';
+        const isChallenge = /additional verification required|just a moment\.\.\.|verify you are human|checking your browser/i.test(text + ' ' + title);
+        const hasAccountIcon = !!document.querySelector(
+          'a[href*="/myjobs" i], a[href*="messages" i], [data-gnav-element-name="Profile"], [aria-label*="profile" i], [aria-label*="account" i], img[alt*="avatar" i], [data-test*="Avatar" i]'
+        );
+        const hasSignInCta = [...document.querySelectorAll('a, button')].some((el) => /^(?:sign in|log in)$/i.test((el.textContent || '').trim()));
+        return { isChallenge, hasAccountIcon, hasSignInCta, looksLoggedOut: !hasAccountIcon && hasSignInCta };
+      }).catch(() => ({ isChallenge: false, looksLoggedOut: false }));
+      if (authState.isChallenge) {
+        challengeBlocked = true;
+        const warnMsg = 'Verification/Cloudflare challenge detected — stopping cleanly. Complete verification manually via: node auto-apply-runner.js ' + SITE_ARG + ' login';
+        log(warnMsg);
+        await mainPage.screenshot({ path: path.join(__dirname, `dom-health-${SITE_ARG}.png`) }).catch(() => { });
+        await notifyAlert(`Auto-Apply [${SITE_ARG}] verification required`, warnMsg, { webhookUrl: alertWebhookUrl, desktop: true });
+        return;
+      }
+      if (authState.looksLoggedOut) {
+        const warnMsg = 'WARNING: page looks logged-out. If runs keep finding 0 jobs, run: node auto-apply-runner.js ' + SITE_ARG + ' login';
         log(warnMsg);
         await notifyAlert(`Auto-Apply [${SITE_ARG}] needs attention`, warnMsg, { webhookUrl: alertWebhookUrl, desktop: SCHEDULED });
       }
       await inject(mainPage);
 
       // Supervisor: re-inject the search tab when idle, close finished form tabs,
-      // rotate searches on inactivity, stop on target/time.
-      while (submitted < TARGET && Date.now() < deadline) {
+      // rotate searches on inactivity, stop on target/time or verification challenge.
+      while (submitted < TARGET && Date.now() < deadline && !challengeBlocked) {
         await new Promise((r) => setTimeout(r, 12000));
 
         const pages = ctx.pages();
@@ -752,6 +768,7 @@ const persistSeen = (key) => {
         continue;
       }
     }
+    if (challengeBlocked) { log('Stopping restarts — manual verification is required.'); break; }
     if (submitted >= TARGET || Date.now() >= deadline) break;
     if (attempt >= MAX_RESTARTS) { log(`Stopping after ${MAX_RESTARTS} browser restarts — no more jobs to apply to.`); break; }
     await new Promise((r) => setTimeout(r, 15000)); // let the profile lock clear before relaunching

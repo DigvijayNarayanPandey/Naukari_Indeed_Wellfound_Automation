@@ -49,6 +49,7 @@
       'senior', 'sr.', 'sr ', 'staff', 'principal', 'director', 'manager', 'lead', 'architect', 'head of', 'vp', 'chief',
       'sde-2', 'sde 2', 'sde-3', 'sde 3', 'mid-level', 'mid level', 'devops',
       'data engineer', 'qa', 'test', 'designer', 'sales', 'marketing',
+      'telecom', 'field', 'mechanical', 'civil', 'electrical', 'maintenance', 'site engineer', 'instrumentation', 'chemical',
       'teacher', 'trainer', 'tutor', 'instructor', 'coach',
       '.net', 'c#', 'php', 'ruby', 'golang', 'ios', 'android native', 'flutter',
     ],
@@ -248,29 +249,50 @@ ${jobContext || `${company || 'Company'} — ${title || 'Software Engineer'}`}`;
   // into one string — keep only the actual title part.
   function cleanTitle(raw) {
     return (raw || '')
+      .replace(/(in[\s-]*office|remote(?:\s+only)?|on-?site|hybrid|promoted|actively\s+hiring)/gi, ' $1 ')
       .replace(/\s+/g, ' ')
-      .split(/remote only|on-?site|hybrid|₹|\$\d|€|posted \d|recruiter|•|\d+\s?(?:weeks?|days?|months?|hours?)\s?ago/i)[0]
+      .split(/\bin[\s-]*office\b|remote only|on-?site|hybrid|₹|\$\d|€|posted \d|recruiter|promoted|actively hiring|•|\d+\s?(?:weeks?|days?|months?|hours?)\s?ago/i)[0]
+      .replace(/\s+at\s+.{2,60}$/i, '')
       .replace(/\(?\s*remote\s*\)?$/i, '')
       .replace(/[\s\-–—|(,/]+$/g, '')
       .trim();
   }
 
-  // Company name from the opened job pane. Falls back to '' (letter then says
-  // "Hi there team" / "your team") rather than a wrong heading like "About the job".
-  function getCompany() {
-    // 2026 UI: the apply panel header reads "Apply to <Company>"
-    const panelHeader = [...document.querySelectorAll('h1, h2, h3, div')]
-      .map((e) => (e.children.length === 0 ? e.textContent.trim() : ''))
-      .find((t) => /^apply to .{2,60}$/i.test(t));
-    if (panelHeader) return panelHeader.replace(/^apply to /i, '').trim();
-    const el =
-      document.querySelector('a[href^="/company/"] h2') ||
-      document.querySelector('[data-test="StartupHeader"] h1') ||
-      document.querySelector('a[href^="/company/"]');
-    let name = (el?.textContent || '').split('\n')[0].replace(/\s+/g, ' ').trim();
-    // Reject obvious non-names (section headings, buttons, follower counts)
-    if (/about the job|about us|apply|jobs|follow|save|^$/i.test(name) || name.split(' ').length > 6) name = '';
-    return name;
+  // Company name from the opened job modal/pane. Never falls back to random promoted cards on the feed.
+  function getCompany(scope = null) {
+    const cleanName = (raw) => {
+      let s = String(raw || '').split('\n')[0].replace(/\s+/g, ' ').trim();
+      s = s.split(/actively hiring|promoted|custom\b|•/i)[0].trim();
+      if (/about the job|about us|apply|jobs|follow|save|^$/i.test(s) || s.split(' ').length > 6) return '';
+      return s;
+    };
+    // 1. Inside the apply modal ("APPLY TO <Company>") — cleanest source of truth.
+    const roots = scope ? [scope, document] : [document];
+    for (const root of roots) {
+      const panelHeader = [...root.querySelectorAll('h1, h2, h3, div, span')]
+        .map((e) => (e.children.length === 0 ? e.textContent.trim() : ''))
+        .find((t) => /^apply to .{2,60}$/i.test(t));
+      if (panelHeader) {
+        const name = cleanName(panelHeader.replace(/^apply to /i, ''));
+        if (name) return name;
+      }
+      if (scope) {
+        const modalComp = scope.querySelector('a[href^="/company/"], [data-test="StartupHeader"] h1');
+        const name = cleanName(modalComp?.textContent);
+        if (name) return name;
+      }
+    }
+    // 2. Standalone job page heading ("Backend Engineer at Holy Algorithm")
+    const h1Text = (document.querySelector('h1')?.textContent || '').replace(/\s+/g, ' ').trim();
+    const atMatch = h1Text.match(/\s+at\s+(.{2,60})$/i);
+    if (atMatch) {
+      const name = cleanName(atMatch[1]);
+      if (name) return name;
+    }
+    const el = document.querySelector('[data-test="StartupHeader"] h1') ||
+      document.querySelector('main a[href^="/company/"] h2') ||
+      document.querySelector('main a[href^="/company/"]');
+    return cleanName(el?.textContent);
   }
 
   function findButtonByText(root, regex) {
@@ -378,13 +400,17 @@ ${jobContext || `${company || 'Company'} — ${title || 'Software Engineer'}`}`;
     // Human-like JD reading dwell + AI fit check before opening the apply dialog
     window.scrollBy({ top: 260, behavior: 'smooth' });
     await sleep(2500 + Math.random() * 3000);
+    let lastFitStr = '';
     if (typeof window !== 'undefined' && typeof window.__aaScoreJob === 'function') {
       const fit = await window.__aaScoreJob({ title, company, jdText: jobContext, site: 'wellfound' }).catch(() => null);
       if (fit && !fit.apply) {
         log(`  ⏭ JD fit skip (${fit.score}/10): ${fit.reason}`);
         return false;
       }
-      if (fit && fit.reason) log(`  ✔ JD fit ok (${fit.score}/10: ${fit.reason})`);
+      if (fit && fit.reason) {
+        lastFitStr = `${fit.score}/10: ${fit.reason}`;
+        log(`  ✔ JD fit ok (${lastFitStr})`);
+      }
     }
     openBtn.scrollIntoView({ block: 'center' });
     await sleep(400);
@@ -577,13 +603,24 @@ ${jobContext || `${company || 'Company'} — ${title || 'Software Engineer'}`}`;
       scope.querySelector('[aria-label="Close"]')?.click();
       return false;
     }
+    const resolvedCompany = getCompany(scope) || company || '';
+    const emitMeta = () => log('JOB_META:' + JSON.stringify({
+      title: cleanTitle(title),
+      company: resolvedCompany,
+      link: href,
+      salary: '',
+      jd: jobContext.slice(0, 1200),
+      fit: lastFitStr,
+    }));
     if (CONFIG.DRY_RUN) {
+      emitMeta();
       log('  🔍 DRY_RUN — would click:', sendBtn.textContent.trim());
       // close the modal so the loop can continue
       findButtonByText(scope, /close|cancel|×/i)?.click();
       scope.querySelector('[aria-label="Close"]')?.click();
       return true;
     }
+    emitMeta();
     sendBtn.click();
 
     // VERIFY. A click is not a submission: the old code logged "sent" here and moved on,
