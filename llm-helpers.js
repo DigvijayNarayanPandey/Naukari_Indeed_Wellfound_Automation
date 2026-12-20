@@ -55,7 +55,7 @@ async function scoreJobFit({ title = '', company = '', jdText = '', site = '' },
   }
   const cleanJd = String(jdText || '').replace(/\s+/g, ' ').trim().slice(0, 2200);
   if (!cleanJd || cleanJd.length < 40 || typeof askLLM !== 'function') {
-    return { apply: true, score: minFitScore, reason: 'no-jd-or-llm' };
+    return { apply: false, score: 0, reason: 'NEEDS_REVIEW: missing JD or LLM unavailable', dealbreaker: '', review: true };
   }
 
   const profileSummary = CV.profileContext || `${CV.education}${CV.branch ? ' (' + CV.branch + ')' : ''}; ${CV.yearsOfExperience}; Skills: ${CV.skills}`;
@@ -73,7 +73,7 @@ Rules:
 - Candidate is a 2026 B.Tech CSE graduate with 6 months full-stack software development internship experience (fresher / 0-2 years target).
 - Candidate is open to relocating anywhere in India for in-office or hybrid roles; NEVER reject or penalize a job for being in a different Indian city (e.g., Pune, Delhi, Hyderabad, Mumbai).
 - Set apply=false (score <= 4) if: strictly requires 3+ years full-time experience, requires an unrelated primary stack with zero overlap (e.g., .NET/C#, PHP/Laravel, Ruby, Salesforce, SAP, iOS Swift, Embedded C), has an unpaid/bond/deposit requirement, or is a non-software role (sales, support, marketing).
-- Set apply=true (score >= ${minFitScore}) for fresher/0-2y/intern/trainee Software, Full Stack, Frontend, Backend, Java, Python, MERN, or AI developer roles matching the candidate's stack.`;
+- Set apply=true (score >= ${minFitScore}) for fresher/0-2y/intern/trainee Software, Full Stack, Frontend, Backend, Java, Python, or AI developer roles matching the candidate's stack.`;
 
   const raw = await askLLM(prompt);
   return parseFitScoreJson(raw, minFitScore);
@@ -155,8 +155,8 @@ ${options.map((t, i) => `${i + 1}. ${t}`).join('\n')}`;
     }
   }
 
-  const yesIdx = findIdx(/\b(?:yes|willing|open to|agree|relocat|remote|immediat|i am able|i can)\b/i);
-  return yesIdx >= 0 ? yesIdx : -1;
+  // Never blindly guess "Yes" on unknown/sensitive questions — return -1 so caller skips or requests review.
+  return -1;
 }
 
 /**

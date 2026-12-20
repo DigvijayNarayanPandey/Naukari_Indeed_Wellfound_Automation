@@ -42,7 +42,7 @@ const CV = {
   branch: g('BRANCH'),
   cgpa: g('CGPA'),
   yearsOfExperience: g('YEARS_EXPERIENCE'),
-  yearsNumber: (g('YEARS_EXPERIENCE').match(/\d+/) || ['1'])[0], // numeric-only chatbot fields
+  yearsNumber: (g('YEARS_EXPERIENCE').match(/\d+/) || [''])[0], // numeric-only chatbot fields; never fabricate a default
   skills: g('SKILLS'),
   highlights: g('HIGHLIGHTS').split('||').map((s) => s.trim()).filter(Boolean),
   profileContext,

@@ -114,7 +114,7 @@
     [/\b(ai|llm|ml|machine learning|genai|langchain)\b/i,
       `I work with Python, FastAPI, and LLM APIs to integrate AI features into full-stack web applications.`],
     [/branch|stream|speciali[sz]ation|department|discipline|major/i, CV.branch || CV.education],
-    [/cgpa|gpa|percentage|score|marks/i, CV.cgpa || '8.23'],
+    [/cgpa|gpa|percentage|score|marks/i, CV.cgpa || ''],
     [/education|degree|university|college|qualification/i, CV.education],
     [/phone|contact number|mobile/i, CV.phone],
     [/e-?mail/i, CV.email],
@@ -363,8 +363,34 @@ ${CV.profileContext || JSON.stringify(CV)}`;
       next.link.click();                              // opens right-hand detail pane (same page)
       await sleep(3000);
 
-      // Human-like JD scroll + AI fit check before opening smartapply
-      const jdPane = document.querySelector('#jobDescriptionText');
+      // Wait for the JD pane to finish rendering (handles Indeed's current pane wrappers and fallback selectors)
+      const jdSelectors = [
+        '#jobDescriptionText',
+        '[data-testid="jobsearch-ViewJobBody"]',
+        '.jobsearch-JobComponent-description',
+        '#jobsearch-ViewjobPaneWrapper',
+        '.jobsearch-RightPane',
+        '[class*="jobDescription" i]',
+      ];
+      const findJdPane = () => {
+        for (const sel of jdSelectors) {
+          const el = document.querySelector(sel);
+          if (el && (el.innerText || '').trim().length >= 40) return el;
+        }
+        // Check same-origin iframes (Indeed sometimes renders the right pane inside an iframe)
+        for (const fr of document.querySelectorAll('iframe')) {
+          try {
+            const fd = fr.contentDocument;
+            if (!fd) continue;
+            for (const sel of jdSelectors) {
+              const el = fd.querySelector(sel);
+              if (el && (el.innerText || '').trim().length >= 40) return el;
+            }
+          } catch (e) { /* cross-origin iframe */ }
+        }
+        return null;
+      };
+      const jdPane = await waitFor(findJdPane, 8000, 300);
       if (jdPane) {
         jdPane.scrollIntoView({ block: 'center', behavior: 'smooth' });
         await sleep(2500 + Math.random() * 2500);
@@ -376,6 +402,9 @@ ${CV.profileContext || JSON.stringify(CV)}`;
           }
           if (fit && fit.reason) log(`  ✔ JD fit ok (${fit.score}/10: ${fit.reason})`);
         }
+      } else if (typeof window !== 'undefined' && typeof window.__aaScoreJob === 'function') {
+        log('  ⚠ NEEDS_REVIEW: JD pane did not load — skipping instead of applying blindly.');
+        continue;
       }
 
       const applyBtn = await waitFor(() =>
@@ -464,7 +493,11 @@ ${CV.profileContext || JSON.stringify(CV)}`;
       pick = pick || opts.find((o) => YES.test(o.text)) ||
                    (cityRe && opts.find((o) => cityRe.test(o.text))) ||
                    opts.find((o) => /india/i.test(o.text)) ||
-                   opts[0];
+                   null;
+      if (!pick) {
+        log(`  ⚠ NEEDS_REVIEW: leaving unknown select blank ("${selLabel.slice(0, 50)}")`);
+        continue;
+      }
       setValue(sel, pick.value);
       log(`  ☑ select "${pick.text.trim()}" for "${selLabel.slice(0, 50)}"`);
     }
@@ -492,7 +525,10 @@ ${CV.profileContext || JSON.stringify(CV)}`;
         if (idx === -2) { log(`  🚫 dealbreaker radio ("${groupCtx.slice(0, 40)}") — aborting step`); return 'dealbreaker'; }
         if (idx >= 0) pick = group[idx];
       }
-      pick = pick || group.find((r) => YES.test(labelTextOf(r))) || group[0];
+      if (!pick) {
+        log(`  ⚠ NEEDS_REVIEW: no confident radio match ("${groupCtx.slice(0, 50)}") — aborting step.`);
+        return 'dealbreaker';
+      }
       pick.click();
       log(`  ☑ radio "${labelTextOf(pick).slice(0, 50)}"`);
     }

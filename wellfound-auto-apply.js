@@ -95,7 +95,7 @@
     [/\b(ai|llm|ml|machine learning|genai|langchain)\b/i,
       `I work with Python, FastAPI, and LLM APIs to integrate AI features into full-stack web applications.`],
     [/branch|stream|speciali[sz]ation|department|discipline|major/i, CV.branch || CV.education],
-    [/cgpa|gpa|percentage|score|marks/i, CV.cgpa || '8.23'],
+    [/cgpa|gpa|percentage|score|marks/i, CV.cgpa || ''],
     [/education|degree|university|college/i, CV.education],
     [/phone|contact number|mobile/i, CV.phone],
     [/e-?mail/i, CV.email],
@@ -506,7 +506,11 @@ ${jobContext || `${company || 'Company'} — ${title || 'Software Engineer'}`}`;
       pick = pick ||
         opts.find((o) => YES.test(o.text)) ||
         (cityRe && opts.find((o) => cityRe.test(o.text))) ||
-        opts[0];
+        null;
+      if (!pick) {
+        log(`  ⚠ NEEDS_REVIEW: leaving unknown select blank ("${selLabel.slice(0, 50)}")`);
+        continue;
+      }
       setValue(sel, pick.value);
       log(`  ☑ selected "${pick.text.trim()}" for "${selLabel.slice(0, 50)}"`);
     }
@@ -535,7 +539,11 @@ ${jobContext || `${company || 'Company'} — ${title || 'Software Engineer'}`}`;
         }
         if (idx >= 0) pick = group[idx];
       }
-      pick = pick || group.find((r) => YES.test(labelTextOf(r))) || group[0];
+      if (!pick) {
+        log(`  ⚠ NEEDS_REVIEW: no confident radio match ("${groupCtx.slice(0, 50)}") — skipping job.`);
+        findButtonByText(scope, /close|cancel|×/i)?.click();
+        return false;
+      }
       if (!pick.checked) pick.click();
       log(`  ☑ radio "${labelTextOf(pick).slice(0, 50)}"`);
     }

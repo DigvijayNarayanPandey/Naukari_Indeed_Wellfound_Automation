@@ -69,7 +69,7 @@
     [/notice period|when can you (start|join)|start date|joining|how soon/i, CV.noticePeriod],
     [/current .{0,15}(ctc|salary|compensation|annual)/i, CV.currentCTC],          // bare lakhs number
     [/(expected|desired) .{0,15}(ctc|salary|compensation|pay)|salary expectation/i, CV.expectedCTC], // bare lakhs
-    [/years? of (work |professional |total |relevant )?experience|how (long|many years)|total experience|relevant experience/i, CV.yearsNumber || '1'],
+    [/years? of (work |professional |total |relevant )?experience|how (long|many years)|total experience|relevant experience/i, CV.yearsNumber || ''],
     [/remote|work from home|wfh/i, CV.remoteOk],
     [/reloc|move to|shift to|based out of|work from (our )?office|commute|on-?site/i, CV.relocate],
     [/e-?mail/i, CV.email], // before location — "Email address" must not match /address/
@@ -90,7 +90,7 @@
     [/\b(ai|llm|ml|machine learning|genai|langchain)\b/i,
       `I work with Python, FastAPI, and LLM APIs to integrate AI features into full-stack web applications.`],
     [/branch|stream|speciali[sz]ation|department|discipline|major/i, CV.branch || CV.education],
-    [/cgpa|gpa|percentage|score|marks/i, CV.cgpa || '8.23'],
+    [/cgpa|gpa|percentage|score|marks/i, CV.cgpa || ''],
     [/education|degree|university|college|qualification/i, CV.education],
     [/phone|contact number|mobile/i, CV.phone],
     [/^name$|your name|full name|candidate name|first name/i, CV.name],
@@ -446,7 +446,11 @@
             idx = optionTexts.findIndex((t) => choice.toLowerCase().includes(t.toLowerCase()));
           }
         }
-        const pick = options[idx >= 0 ? idx : 0];
+        if (idx < 0) {
+          log(`  ⚠ NEEDS_REVIEW: no confident option match for "${question.slice(0, 60)}" — stopping chatbot for manual review.`);
+          return false;
+        }
+        const pick = options[idx];
         pick.scrollIntoView({ block: 'center', inline: 'nearest' });
         pick.click();
         log(`  ☑ picked option: "${pick.textContent.replace(/\s+/g, ' ').trim().slice(0, 50)}"`);
@@ -459,7 +463,11 @@
             idx = await window.__aaPickOption({ question, options: optTexts }).catch(() => -1);
             if (idx === -2) { log('  🚫 chatbot dealbreaker detected — stopping.'); return false; }
           }
-          const chosen = optEls[idx >= 0 ? idx : 0];
+          if (idx < 0) {
+            log(`  ⚠ NEEDS_REVIEW: no confident dropdown match for "${question.slice(0, 60)}" — stopping chatbot for manual review.`);
+            return false;
+          }
+          const chosen = optEls[idx];
           selectEl.value = chosen.value;
           selectEl.dispatchEvent(new Event('change', { bubbles: true }));
           log(`  ☑ selected dropdown: "${chosen.text.trim().slice(0, 50)}"`);

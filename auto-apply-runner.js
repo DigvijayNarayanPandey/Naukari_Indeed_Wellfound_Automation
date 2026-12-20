@@ -29,9 +29,22 @@ try {
 }
 
 // Page reloads (naukri clicking "Next") race the stealth plugin's CDP session and throw
-// async rejections outside any await — swallow them so a normal navigation can't kill the run.
-process.on('unhandledRejection', (e) => console.log(`[${new Date().toLocaleString()}] unhandledRejection (ignored): ${String(e && e.message || e).split('\n')[0]}`));
-process.on('uncaughtException', (e) => console.log(`[${new Date().toLocaleString()}] uncaughtException (ignored): ${String(e && e.message || e).split('\n')[0]}`));
+// async rejections outside any await — only swallow those known benign navigation races.
+const BENIGN_CDP_RE = /cdpSession\.send|Target page, context or browser has been closed|Target closed/i;
+process.on('unhandledRejection', (e) => {
+  const msg = String(e && e.message || e).split('\n')[0];
+  if (BENIGN_CDP_RE.test(msg)) {
+    console.log(`[${new Date().toLocaleString()}] unhandledRejection (ignored benign CDP race): ${msg}`);
+    return;
+  }
+  console.error(`[${new Date().toLocaleString()}] unhandledRejection (fatal): ${msg}`);
+  process.exit(1);
+});
+process.on('uncaughtException', (e) => {
+  const msg = String(e && e.message || e).split('\n')[0];
+  console.error(`[${new Date().toLocaleString()}] FATAL uncaughtException: ${msg}`);
+  process.exit(1);
+});
 
 const SITE_ARG = process.argv[2];
 const LOGIN_MODE = process.argv.includes('login');
@@ -215,6 +228,14 @@ const persistSeen = (key) => {
     const jitterMs = Math.floor(Math.random() * 14 * 60 * 1000);
     log(`Scheduled run: waiting ${Math.round(jitterMs / 60000)} min before starting.`);
     await new Promise((r) => setTimeout(r, jitterMs));
+  }
+  if (!LOGIN_MODE && LIVE) {
+    const required = ['name', 'email', 'phone', 'location', 'education', 'yearsOfExperience', 'skills', 'noticePeriod'];
+    const missing = required.filter((k) => !String(CV[k] || '').trim());
+    if (missing.length) {
+      log(`ABORT: missing required .env profile fields for --live: ${missing.join(', ')}`);
+      process.exit(1);
+    }
   }
   if (!LOGIN_MODE && TARGET <= 0) {
     log(`Daily cap of ${DAILY_CAP} applications already reached (${dayState.count} today) — exiting.`);

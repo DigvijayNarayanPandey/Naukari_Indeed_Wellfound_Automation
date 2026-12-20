@@ -3,7 +3,7 @@
  * Verifies JD fit JSON parsing, dealbreaker rules, and smart option picking offline.
  */
 const assert = require('assert');
-const { parseFitScoreJson, quickDealbreakerCheck, pickOptionSmart } = require('./llm-helpers');
+const { parseFitScoreJson, quickDealbreakerCheck, scoreJobFit, pickOptionSmart } = require('./llm-helpers');
 
 // ---- JSON parsing & fail-open behavior ----
 assert.deepStrictEqual(
@@ -63,6 +63,21 @@ assert.strictEqual(quickDealbreakerCheck('Full Stack Developer', '0-2 years MERN
     }, { CV }),
     1
   );
+
+  // Unknown question with no LLM must return -1 (never blindly guess Yes)
+  assert.strictEqual(
+    await pickOptionSmart({
+      question: 'Are you authorized to work in Mars?',
+      options: ['Yes', 'No'],
+    }, { CV }),
+    -1,
+    'unknown question with no LLM must not blindly pick Yes'
+  );
+
+  // Missing JD or unavailable LLM must fail closed (NEEDS_REVIEW)
+  const noJd = await scoreJobFit({ title: 'Software Engineer', jdText: 'short' }, { CV, minFitScore: 5 });
+  assert.strictEqual(noJd.apply, false);
+  assert.strictEqual(noJd.review, true);
 
   console.log('llm-helpers: all checks passed');
 })();
