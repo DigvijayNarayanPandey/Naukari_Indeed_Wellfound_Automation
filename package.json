@@ -5,7 +5,7 @@
   "scripts": {
     "refresh": "node naukri-profile-refresh.js",
     "login": "node naukri-profile-refresh.js login",
-    "test": "node naukri-auto-apply.test.js && node naukri-helpers.test.js && node llm-helpers.test.js && node external-apply.test.js",
+    "test": "node naukri-auto-apply.test.js && node naukri-helpers.test.js && node llm-helpers.test.js && node external-apply.test.js && node answer-engine.test.js && node job-ledger.test.js",
     "check": "node check-setup.js --quick"
   },
   "keywords": [

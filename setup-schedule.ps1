@@ -1,4 +1,4 @@
-# Registers the three hourly automation tasks in Windows Task Scheduler.
+# Registers the four hourly automation tasks in Windows Task Scheduler.
 #
 #   Register:  powershell -ExecutionPolicy Bypass -File setup-schedule.ps1
 #   Status:    powershell -ExecutionPolicy Bypass -File setup-schedule.ps1 -Status
@@ -28,7 +28,10 @@ $defs = @(
      Desc = "Hourly Naukri auto-apply. 10 per run, 20/day cap, 09:00-23:00 only. Runs hidden." },
   @{ Name = "WellfoundAutoApply"
      Args = "auto-apply-runner.js wellfound --live --scheduled"
-     Desc = "Hourly Wellfound auto-apply. 10 per run, 50/day cap, 09:00-23:00 only. Runs hidden." }
+     Desc = "Hourly Wellfound auto-apply. 10 per run, 50/day cap, 09:00-23:00 only. Runs hidden." },
+  @{ Name = "IndeedAutoApply"
+     Args = "auto-apply-runner.js indeed --live --scheduled"
+     Desc = "Hourly Indeed auto-apply. 10 per run, 50/day cap, 09:00-23:00 only. Runs hidden." }
 )
 
 if ($Status) {

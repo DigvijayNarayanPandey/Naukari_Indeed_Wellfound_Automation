@@ -54,8 +54,12 @@ async function scoreJobFit({ title = '', company = '', jdText = '', site = '' },
     return { apply: false, score: 2, reason: deal, dealbreaker: deal };
   }
   const cleanJd = String(jdText || '').replace(/\s+/g, ' ').trim().slice(0, 2200);
-  if (!cleanJd || cleanJd.length < 40 || typeof askLLM !== 'function') {
-    return { apply: false, score: 0, reason: 'NEEDS_REVIEW: missing JD or LLM unavailable', dealbreaker: '', review: true };
+  if (!cleanJd || cleanJd.length < 40) {
+    return { apply: false, score: 0, reason: 'missing JD (will retry)', dealbreaker: '', review: true };
+  }
+  // No LLM configured: the title, experience and dealbreaker rules already filtered this job.
+  if (typeof askLLM !== 'function') {
+    return { apply: true, score: minFitScore, reason: 'no LLM key, rule filters only', dealbreaker: '' };
   }
 
   const profileSummary = CV.profileContext || `${CV.education}${CV.branch ? ' (' + CV.branch + ')' : ''}; ${CV.yearsOfExperience}; Skills: ${CV.skills}`;
@@ -70,93 +74,16 @@ Job Description:
 ${cleanJd}
 
 Rules:
-- Candidate is a 2026 B.Tech CSE graduate with 6 months full-stack software development internship experience (fresher / 0-2 years target).
+- Candidate: ${CV.education}; experience: ${CV.yearsOfExperience} (fresher / 0-2 years target).
 - Candidate is open to relocating anywhere in India for in-office or hybrid roles; NEVER reject or penalize a job for being in a different Indian city (e.g., Pune, Delhi, Hyderabad, Mumbai).
 - Set apply=false (score <= 4) if: strictly requires 3+ years full-time experience, requires an unrelated primary stack with zero overlap (e.g., .NET/C#, PHP/Laravel, Ruby, Salesforce, SAP, iOS Swift, Embedded C), has an unpaid/bond/deposit requirement, or is a non-software role (sales, support, marketing).
 - Set apply=true (score >= ${minFitScore}) for fresher/0-2y/intern/trainee Software, Full Stack, Frontend, Backend, Java, Python, or AI developer roles matching the candidate's stack.`;
 
   const raw = await askLLM(prompt);
+  if (!raw) {
+    return { apply: false, score: 0, reason: 'LLM unavailable (will retry)', dealbreaker: '', review: true };
+  }
   return parseFitScoreJson(raw, minFitScore);
-}
-
-/**
- * Pick the best matching option index (0-based) for a radio/select/chip question,
- * or return -2 if the question is a dealbreaker (e.g., mandatory bond).
- */
-async function pickOptionSmart({ question = '', options = [] }, { CV, askLLM }) {
-  if (!Array.isArray(options) || !options.length) return -1;
-  const q = String(question || '').toLowerCase();
-  const norm = (s) => String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9+#.\s]/g, ' ').replace(/\s+/g, ' ').trim();
-  const normOpts = options.map(norm);
-  const findIdx = (re) => options.findIndex((o, i) => re.test(o) || re.test(normOpts[i]));
-
-  // Dealbreaker check: bond / security deposit
-  if (/\bbond\b|security deposit|pay.*training|cheque/i.test(q)) {
-    const noIdx = findIdx(/^\s*no\b/i);
-    if (noIdx >= 0) return noIdx;
-    return -2;
-  }
-
-  // Branch / Specialization
-  if (/branch|stream|speciali[sz]ation|department|discipline|major|field of study|subject/i.test(q) ||
-      options.some((t) => /computer science|mechanical|civil|electrical|electronics/i.test(t))) {
-    const branchNorm = norm(CV.branch || 'Computer Science and Engineering');
-    let idx = normOpts.findIndex((o) => branchNorm && (o === branchNorm || o.includes(branchNorm)));
-    if (idx >= 0) return idx;
-    idx = findIdx(/\bcomputer\s+science(?:\s+and\s+engineering|\s*&\s*engineering)?\b|\bcse\b/i);
-    if (idx >= 0) return idx;
-  }
-
-  // Degree
-  if (/degree|qualification|education|course|graduation/i.test(q) && /\bb\.?\s*tech\b|\bbtech\b/i.test(CV.education || '')) {
-    const idx = findIdx(/\bb\.?\s*tech\b|\bb\.?\s*e\b|bachelor\s+of\s+(?:technology|engineering)/i);
-    if (idx >= 0) return idx;
-  }
-
-  // Notice period
-  if (/notice|join|start|available|how soon/i.test(q)) {
-    const days = (String(CV.noticePeriod || '').match(/\d+/) || [])[0];
-    if (days === '0' || /immediate/i.test(CV.noticePeriod || '')) {
-      const idx = findIdx(/\bimmediate\b|\b0\s*days?\b|less than 15|\b0\s*-\s*15\b|15 days or less|serving notice/i);
-      if (idx >= 0) return idx;
-    } else if (days) {
-      const idx = findIdx(new RegExp(`\\b${days}\\b`, 'i'));
-      if (idx >= 0) return idx;
-    }
-  }
-
-  // Gender
-  if (/gender|\bsex\b/i.test(q) && CV.gender) {
-    const g = CV.gender.trim().toLowerCase();
-    if (g === 'female') {
-      const idx = findIdx(/\bfemale\b/i);
-      if (idx >= 0) return idx;
-    } else if (g === 'male') {
-      const idx = options.findIndex((o) => /\bmale\b/i.test(o) && !/female/i.test(o));
-      if (idx >= 0) return idx;
-    }
-  }
-
-  // LLM tie-breaker for nuanced questions (e.g. years in a specific tool, proficiency, yes/no skills)
-  if (typeof askLLM === 'function') {
-    const prompt = `Pick the single best option (by 1-based number) for this job application question based ONLY on the candidate's real profile. If the question asks for a dealbreaker/skill the candidate lacks, pick the honest option (e.g., "No" or "0-1"). Reply ONLY with the number (1-${options.length}), nothing else.
-
-Candidate:
-${CV.profileContext || `${CV.education}; ${CV.yearsOfExperience}; Skills: ${CV.skills}`}
-
-Question: ${question}
-Options:
-${options.map((t, i) => `${i + 1}. ${t}`).join('\n')}`;
-    const raw = await askLLM(prompt);
-    const numMatch = String(raw || '').match(/\b(\d+)\b/);
-    if (numMatch) {
-      const idx = Number(numMatch[1]) - 1;
-      if (idx >= 0 && idx < options.length) return idx;
-    }
-  }
-
-  // Never blindly guess "Yes" on unknown/sensitive questions — return -1 so caller skips or requests review.
-  return -1;
 }
 
 /**
@@ -343,7 +270,6 @@ module.exports = {
   parseFitScoreJson,
   quickDealbreakerCheck,
   scoreJobFit,
-  pickOptionSmart,
   notifyAlert,
   createLLMRouter,
 };

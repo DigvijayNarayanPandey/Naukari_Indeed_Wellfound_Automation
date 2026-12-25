@@ -31,6 +31,15 @@ const profileContext = fs.existsSync(resumeContextPath)
   ? fs.readFileSync(resumeContextPath, 'utf8').replace(/^\uFEFF/, '').trim()
   : '';
 
+/** "6 months internship" is 0.5 years, not 6. */
+function yearsFrom(t) {
+  const y = t.match(/(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)/i);
+  const m = t.match(/(\d+)\s*(?:months?|weeks?)/i);
+  if (!y && !m) return /^\s*\d+(\.\d+)?\s*$/.test(t) ? t.trim() : '';
+  const months = m ? Number(m[1]) / (/week/i.test(m[0]) ? 52 / 12 : 1) : 0;
+  return String(Math.round(((y ? Number(y[1]) : 0) + months / 12) * 10) / 10);
+}
+
 const CV = {
   name: g('NAME'),
   email: g('EMAIL'),
@@ -42,7 +51,7 @@ const CV = {
   branch: g('BRANCH'),
   cgpa: g('CGPA'),
   yearsOfExperience: g('YEARS_EXPERIENCE'),
-  yearsNumber: (g('YEARS_EXPERIENCE').match(/\d+/) || [''])[0], // numeric-only chatbot fields; never fabricate a default
+  yearsNumber: yearsFrom(g('YEARS_EXPERIENCE')),
   skills: g('SKILLS'),
   highlights: g('HIGHLIGHTS').split('||').map((s) => s.trim()).filter(Boolean),
   profileContext,
@@ -81,7 +90,7 @@ const alertWebhookUrl = g('ALERT_WEBHOOK_URL');
 const naukriProfileUrl = g('NAUKRI_PROFILE_URL', 'https://www.naukri.com/mnjuser/profile');
 // The PDF uploaded to the Naukri profile and attached to external application forms.
 // Relative names resolve against the repo folder; an absolute path is used as-is.
-const resumePath = path.resolve(__dirname, g('RESUME_FILE', 'Ankit Baghel.pdf'));
+const resumePath = path.resolve(__dirname, g('RESUME_FILE', 'resume.pdf'));
 const resumeAltPath = g('RESUME_ALT_FILE') ? path.resolve(__dirname, g('RESUME_ALT_FILE')) : '';
 
-module.exports = { CV, CREDS, geminiKey, geminiModel, groqKey, groqModel, groqFastModel, nvidiaKey, nvidiaModel, minFitScore, alertWebhookUrl, naukriProfileUrl, resumePath, resumeAltPath };
+module.exports = { CV, CREDS, geminiKey, geminiModel, groqKey, groqModel, groqFastModel, nvidiaKey, nvidiaModel, minFitScore, alertWebhookUrl, naukriProfileUrl, resumePath, resumeAltPath, env: g };

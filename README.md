@@ -144,24 +144,39 @@ script into the `/jobs` feed, and the script:
 - scrolls the infinite feed and picks jobs whose **title matches your keywords** (and skips a blocklist),
 - opens each job's "Apply to *Company*" panel,
 - fills the **cover letter** (personalized per company/role from your `.env` data),
-- answers extra questions from a built-in Q&A bank (optionally falls back to **Gemini** for unknown questions),
+- answers extra questions only from your facts (`answers.json`); unknown ones are saved for you,
 - handles location prompts ("I can relocate to…"), dropdowns, radios and checkboxes,
 - submits, logs every application to `applications.csv`, and respects a **50/day cap**.
 
 It starts in **DRY RUN** mode by default — it fills everything but never presses Send —
 so you can watch it work before going live.
 
+## Answers (read this before `--live`)
+
+```powershell
+copy answers.example.json answers.json
+```
+
+Fill in `answers.json`. Every `null` means "I don't know": the bot will **not** guess it.
+
+| File | What it is for |
+|---|---|
+| `answers.json` | Your facts: relocation, PF, years per skill, ratings. `custom` takes `{ "match": "regex", "answer": "..." }` |
+| `pending-questions.json` | Questions it could not answer. Put a value in `answer`; the job is retried on the next run |
+| `manual-queue.csv` | Jobs it cannot finish (company-site forms, or failed 3 times). Apply to these by hand |
+| `job-ledger-<site>.json` | Outcome of every job it tried |
+
+Upgrading from the old version? Delete `seen-*.json` once, so jobs that failed before get another try.
+The Naukri dry run stops before clicking Apply, so it collects no chatbot questions.
+
+---
+
 ### Naukri-specific behavior
 
-The Naukri runner searches with Naukri's one-day filter and only processes cards
-explicitly marked `Today`, `Just now`, or with an age under 24 hours. Older or
-unrecognized posting ages are skipped; labels such as `a few hours ago` are
-accepted. It only targets Software Developer/Software Engineer (including
-Associate), Frontend Developer, Full Stack Developer, and Backend Developer
-titles; senior/managerial and unrelated role titles are filtered out. It accepts
-only cards explicitly showing Fresher or an experience range up to 2 years;
-over-2-year and missing/unclear experience values are skipped. Jobs marked
-**Apply on company site** are skipped; only Naukri's own apply flow is used.
+The Naukri runner searches jobs up to 7 days old. It takes software, web, MERN, React,
+Node, JavaScript, full-stack, frontend, backend, SDE and trainee titles, and skips senior
+roles. An experience range is accepted when its minimum is 1 year or less ("0-3 Yrs" is in).
+"Apply on company site" jobs go to `manual-queue.csv`.
 
 Run `node auto-apply-runner.js naukri` for a dry run, or add `--live` only after
 reviewing the dry-run results and your `.env` answers. Naukri allows up to **10
@@ -198,8 +213,8 @@ expectations, links, etc. Every application answer and cover letter is built fro
 these values; **nothing personal is hard-coded in the scripts**. `.env` is
 git-ignored, so your data never gets pushed.
 
-Optional: set `GEMINI_KEY` to a free Google Gemini API key — any application
-question the built-in answer bank can't match gets answered by Gemini using your CV.
+Optional: set `GEMINI_KEY` or `GROQ_KEY`. The LLM writes open-ended answers ("why us?")
+and scores job fit. It never answers factual questions.
 
 **3. Log in to Wellfound (one time, visible browser):**
 

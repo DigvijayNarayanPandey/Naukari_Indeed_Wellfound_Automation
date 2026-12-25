@@ -1,0 +1,36 @@
+{
+  "facts": {
+    "openToRelocate": true,
+    "openToRemote": true,
+    "openToOnsite": true,
+    "hasPfAccount": false,
+    "hasActiveBacklogs": null,
+    "willingToSignBond": false,
+    "willingNightShift": null,
+    "willingSixDays": null,
+    "authorizedCountries": ["India"],
+    "graduationYear": 2026,
+    "tenthPercentage": null,
+    "twelfthPercentage": null,
+    "college": null
+  },
+  "totalExperienceYears": 0,
+  "skillYears": {
+    "html": null,
+    "css": null,
+    "javascript": null,
+    "react": null,
+    "node": null,
+    "express": null,
+    "mongodb": null,
+    "java": null,
+    "python": null,
+    "typescript": null
+  },
+  "ratings": {
+    "communication": 10
+  },
+  "custom": [
+    { "match": "example: preferred pronoun", "answer": null }
+  ]
+}

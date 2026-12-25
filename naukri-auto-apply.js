@@ -18,9 +18,8 @@
  * - Applies only to jobs posted within the last 24 hours.
  * - Skips "Apply on company site" (external) and already-applied jobs.
  * - Clicks Apply (one-click — Naukri sends your profile + resume).
- * - If Naukri's chatbot questionnaire pops up, answers each question from the
- *   QA bank below (radio/chip options: picks the "yes/willing" style one;
- *   text questions: typed answer). Unmatched questions optionally go to Gemini.
+ * - Chatbot questions are answered by answer-engine.js (needs the runner).
+ *   Pasted by hand in DevTools, it stops at the first question.
  *
  * NOTES:
  * - When the current results page is exhausted it clicks Next — that reloads
@@ -61,43 +60,11 @@
     workAuth: '', github: '', linkedin: '', portfolio: '', links: '', remoteOk: '', relocate: '', startDate: '',
   };
 
-  // ============== QUESTION → ANSWER BANK ==============
-  // First pattern that matches the question text wins. Naukri chatbot questions
-  // are often numeric/short — keep those answers terse.
-  const QA_BANK = [
-    [/company name|current (company|employer)|organi[sz]ation/i, CV.company],
-    [/notice period|when can you (start|join)|start date|joining|how soon/i, CV.noticePeriod],
-    [/current .{0,15}(ctc|salary|compensation|annual)/i, CV.currentCTC],          // bare lakhs number
-    [/(expected|desired) .{0,15}(ctc|salary|compensation|pay)|salary expectation/i, CV.expectedCTC], // bare lakhs
-    [/years? of (work |professional |total |relevant )?experience|how (long|many years)|total experience|relevant experience/i, CV.yearsNumber || ''],
-    [/remote|work from home|wfh/i, CV.remoteOk],
-    [/reloc|move to|shift to|based out of|work from (our )?office|commute|on-?site/i, CV.relocate],
-    [/e-?mail/i, CV.email], // before location — "Email address" must not match /address/
-    [/where are you .{0,15}(based|located)|current location|city|address/i, CV.location],
-    [/visa|sponsorship|work authorization|legally authorized|right to work|citizen/i, CV.workAuth],
-    [/\blinkedin\b/i, CV.linkedin],
-    [/\bgithub\b/i, CV.github],
-    [/portfolio|personal website/i, CV.portfolio],
-    [/linkedin|github|portfolio|website|link/i, CV.links],
-    [/why (do you want|are you interested|this role|this company|us|join)/i,
-      `I build full-stack web apps with ${CV.skills.split(',').slice(0, 6).join(', ').trim()}, and I'm looking to contribute and grow with a strong engineering team.`],
-    [/tell (us|me) about yourself|introduce yourself|about you|summary/i,
-      `I'm ${CV.name}, a ${CV.education} graduate with ${CV.yearsOfExperience || 'internship experience'} working across ${CV.skills.split(',').slice(0, 6).join(', ').trim()}.`],
-    [/react|frontend|front-end/i,
-      `I build responsive frontends with React.js, JavaScript, and TypeScript, connecting cleanly to REST APIs.`],
-    [/node|backend|back-end|api/i,
-      `I build backends with Node.js, Express.js, Python/FastAPI, and Spring Boot, backed by MongoDB and PostgreSQL with Docker and CI/CD.`],
-    [/\b(ai|llm|ml|machine learning|genai|langchain)\b/i,
-      `I work with Python, FastAPI, and LLM APIs to integrate AI features into full-stack web applications.`],
-    [/branch|stream|speciali[sz]ation|department|discipline|major/i, CV.branch || CV.education],
-    [/cgpa|gpa|percentage|score|marks/i, CV.cgpa || ''],
-    [/education|degree|university|college|qualification/i, CV.education],
-    [/phone|contact number|mobile/i, CV.phone],
-    [/^name$|your name|full name|candidate name|first name/i, CV.name],
-  ];
-
-  const GENERIC_ANSWER =
-    `I'm ${CV.name}, ${CV.currentRole}. ` + (CV.highlights[0] || '') + '.';
+  // ============== ANSWERS ==============
+  // All answers come from answer-engine.js through the runner. null = not known: never guess.
+  const ask = async (q) => (typeof window.__aaAnswer === 'function' ? window.__aaAnswer(q).catch(() => null) : null);
+  // Read by the runner to decide whether this job is finished or must be retried.
+  const report = (status, reason) => log('JOB_OUTCOME:' + JSON.stringify({ status, reason }));
 
   // ======================= HELPERS =======================
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -136,67 +103,6 @@
     return null;
   }
 
-  async function callLLM(prompt) {
-    if (typeof window !== 'undefined' && typeof window.__aaAskLLM === 'function') {
-      try {
-        const text = await window.__aaAskLLM(prompt);
-        if (text) return text;
-      } catch (e) {
-        log('Runner LLM call failed:', e.message);
-      }
-    }
-    if (CONFIG.groqKey) {
-      try {
-        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${CONFIG.groqKey}`,
-          },
-          body: JSON.stringify({
-            model: CONFIG.groqModel || 'openai/gpt-oss-120b',
-            messages: [{ role: 'user', content: prompt }],
-            temperature: 0.2,
-          }),
-        });
-        const data = await res.json();
-        const text = data?.choices?.[0]?.message?.content?.trim();
-        if (text) return text;
-      } catch (e) {
-        log('Groq call failed:', e.message);
-      }
-    }
-    if (CONFIG.geminiKey) {
-      try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${CONFIG.geminiModel || 'gemini-3.8-flash'}:generateContent?key=${CONFIG.geminiKey}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
-          }
-        );
-        const data = await res.json();
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (text) return text;
-      } catch (e) {
-        log('Gemini call failed:', e.message);
-      }
-    }
-    return '';
-  }
-
-  async function answerQuestion(questionText) {
-    for (const [pattern, answer] of QA_BANK) {
-      if (pattern.test(questionText)) return answer;
-    }
-    const contextText = CV.profileContext || JSON.stringify(CV);
-    const llmText = await callLLM(
-      `You are answering a job application chatbot question on my behalf. Answer in first person, 1-3 short natural sentences, plain text, no markdown, no invented projects. Never use the word "MERN" (say "full-stack" instead), and refer to my internship as Software Developer Intern. If the question expects a number, answer with just the number.\n\nCandidate Profile:\n${contextText}\n\nQuestion: ${questionText}`
-    );
-    return llmText || GENERIC_ANSWER;
-  }
-
   // ======================= SELECTORS (edit here if Naukri changes) =======================
   const SELECTORS = {
     // job cards on the search results page
@@ -229,10 +135,8 @@
   // and had to page past inventory it had never actually applied to.
   const SEEN_KEY = CONFIG.DRY_RUN ? 'seenDry' : 'seen';
   if (!Array.isArray(state[SEEN_KEY])) state[SEEN_KEY] = [];
-  if (!CONFIG.DRY_RUN && Array.isArray(__CFG.seen)) {
-    const merged = new Set([...state[SEEN_KEY], ...__CFG.seen]);
-    state[SEEN_KEY] = [...merged].slice(-2500);
-  }
+  // Under the runner, its list is the only truth: a failed job must be allowed back next run.
+  if (__CFG.runner) state[SEEN_KEY] = [...(__CFG.seen || [])];
   if (typeof state.applied !== 'number') state.applied = 0;
   const saveState = () => localStorage.setItem(STORE_KEY, JSON.stringify(state));
 
@@ -245,8 +149,12 @@
       /\bback(?:end|[\s-]+end)\s+developer\b/,
       /\bgraduate\s+engineer\s+trainee\b/,
       /\btrainee\s+(?:software\s+)?(?:developer|engineer)\b/,
+      /\bmern\b/,
+      /\b(?:react(?:\.?js)?(?!\s*native)|node(?:\.?js)?|javascript|web)\s+(?:developer|engineer|intern)\b/,
+      /\b(?:front[\s-]*end|back[\s-]*end|full[\s-]*stack)\s+(?:web\s+)?(?:engineer|intern)\b/,
+      /\bsde\b/,
     ];
-    const excluded = /\b(?:senior|staff|principal|director|manager|lead|devops|qa|test|designer|sales|marketing|advocate|telecom|field|mechanical|civil|electrical|maintenance|site\s+engineer|instrumentation|chemical)\b/;
+    const excluded = /\b(?:senior|staff|principal|director|manager|lead|devops|qa|test|designer|sales|marketing|advocate|telecom|field|mechanical|civil|electrical|maintenance|site\s+engineer|instrumentation|chemical)\b|\b(?:ii|iii|iv)\b|\bsde[\s-]*[23]\b/;
     return allowed.some((pattern) => pattern.test(normalized)) && !excluded.test(normalized);
   }
 
@@ -275,7 +183,8 @@
     if (range) {
       const minimum = Number(range[1]);
       const maximum = Number(range[2]);
-      return minimum <= maximum && maximum <= 2;
+      // A fresher can apply to "0-3 Yrs": what matters is the MINIMUM asked for.
+      return minimum <= maximum && minimum <= 1;
     }
 
     const single = normalized.match(/\b(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\b/i);
@@ -285,93 +194,6 @@
   }
 
   // ======================= CHATBOT QUESTIONNAIRE (inside popup) =======================
-  function pickChatOption(question, optionTexts, cv = CV) {
-    const q = String(question || '').toLowerCase();
-    const norm = (s) => String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9+#.\s]/g, ' ').replace(/\s+/g, ' ').trim();
-    const normOpts = optionTexts.map(norm);
-    const findIdx = (re) => optionTexts.findIndex((o, i) => re.test(o) || re.test(normOpts[i]));
-
-    // 1. Branch / Specialization / Stream
-    const looksLikeBranch = /branch|stream|speciali[sz]ation|department|discipline|major|field of study|subject/i.test(q) ||
-      optionTexts.some((t) => /computer science|mechanical|civil|electrical|electronics/i.test(t));
-    if (looksLikeBranch) {
-      const branchNorm = norm(cv.branch || 'Computer Science and Engineering');
-      let idx = normOpts.findIndex((o) => branchNorm && (o === branchNorm || o.includes(branchNorm)));
-      if (idx >= 0) return idx;
-      if (!cv.branch || /computer|cse|\bcs\b/i.test(branchNorm)) {
-        idx = findIdx(/\bcomputer\s+science(?:\s+and\s+engineering|\s*&\s*engineering)?\b|\bcse\b/i);
-        if (idx >= 0) return idx;
-        idx = findIdx(/\bcomputer\s+engineering\b|\binformation\s+technology\b|\bsoftware\s+engineering\b/i);
-        if (idx >= 0) return idx;
-      }
-    }
-
-    // 2. Degree / Qualification / Education
-    if (/degree|qualification|education|course|graduation/i.test(q)) {
-      const edu = norm(cv.education);
-      if (/\bb\s*tech\b|\bbtech\b|\bbachelor\b/.test(edu)) {
-        const idx = findIdx(/\bb\.?\s*tech\b|\bb\.?\s*e\b|bachelor\s+of\s+(?:technology|engineering)/i);
-        if (idx >= 0) return idx;
-      }
-    }
-
-    // 3. Notice period / Joining availability
-    if (/notice|join|start|available|how soon/i.test(q)) {
-      const days = (String(cv.noticePeriod || '').match(/\d+/) || [])[0];
-      if (days === '0' || /immediate/i.test(cv.noticePeriod || '')) {
-        const idx = findIdx(/\bimmediate\b|\b0\s*days?\b|less than 15|\b0\s*-\s*15\b|15 days or less|serving notice/i);
-        if (idx >= 0) return idx;
-      } else if (days) {
-        const idx = findIdx(new RegExp(`\\b${days}\\b`, 'i'));
-        if (idx >= 0) return idx;
-      }
-    }
-
-    // 4. Experience (numeric / range options)
-    if (/years?|experience/i.test(q) && !/^(?:yes|no)$/i.test(optionTexts[0] || '')) {
-      const yrs = Number(cv.yearsNumber || 0);
-      if (yrs === 0) {
-        const idx = findIdx(/\bfresher\b|\b0\b|0\s*-\s*\d|less than 1/i);
-        if (idx >= 0) return idx;
-      } else {
-        const idx = findIdx(new RegExp(`\\b${yrs}\\b`, 'i'));
-        if (idx >= 0) return idx;
-      }
-    }
-
-    // 5. Gender
-    if (/gender|\bsex\b/i.test(q) && cv.gender) {
-      const g = cv.gender.trim().toLowerCase();
-      if (g === 'female') {
-        const idx = findIdx(/\bfemale\b/i);
-        if (idx >= 0) return idx;
-      } else if (g === 'male') {
-        const idx = optionTexts.findIndex((o) => /\bmale\b/i.test(o) && !/female/i.test(o));
-        if (idx >= 0) return idx;
-      } else {
-        const idx = normOpts.findIndex((o) => o.includes(norm(g)));
-        if (idx >= 0) return idx;
-      }
-    }
-
-    // 6. Location / City (when options are cities rather than Yes/No)
-    const cityRaw = (cv.location || '').split(',')[0].trim();
-    if (cityRaw && !/^(?:yes|no)$/i.test(optionTexts[0] || '')) {
-      const cityPattern = /^bengal/i.test(cityRaw)
-        ? /\bbengaluru\b|\bbangalore\b|\bbengalore\b/i
-        : new RegExp(`\\b${cityRaw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
-      const idx = findIdx(cityPattern);
-      if (idx >= 0) return idx;
-    }
-
-    // 7. Generic YES / willing / open-to options
-    const YES = /\b(?:yes|willing|open to|agree|relocat|remote|immediat|i am able|i can)\b/i;
-    const yesIdx = findIdx(YES);
-    if (yesIdx >= 0) return yesIdx;
-
-    return -1;
-  }
-
   function resolveChatScope(doc, drawer) {
     let cur = drawer;
     for (let i = 0; i < 4 && cur && cur.parentElement && cur.parentElement !== doc.body; i++) {
@@ -403,17 +225,49 @@
       .find((el) => isSendEl(el) && el.getBoundingClientRect().left >= minLeft) || null;
   }
 
+  function findChatbotDrawer(doc, isVisible = visible) {
+    const candidates = [...doc.querySelectorAll('[class*="chatbot" i], [class*="_drawer" i][class*="chat" i], [class*="drawer" i], [role="dialog"]')]
+      .filter((el) => isVisible(el) && !el.closest('header, nav'));
+    let best = null;
+    let bestScore = 0;
+    for (const el of candidates) {
+      const cls = `${el.className || ''} ${el.id || ''}`;
+      const hasInteractive = Boolean(
+        el.querySelector('label, [role="radio"], [role="option"], [class*="chip" i], select, div[contenteditable="true"], textarea, input[type="text"]')
+      );
+      const hasBotText = Boolean(
+        el.querySelector('[class*="botMsg" i], [class*="bot-msg" i], [class*="message" i] span, [class*="bot" i] p') ||
+        /showing interest|recruiter(?:'s|s)? questions/i.test(el.textContent || '')
+      );
+      const hasSend = Boolean(findChatSendButton(doc, el));
+      let score = 0;
+      if (/chatbot|chat.*drawer|drawer.*chat/i.test(cls)) score += 10;
+      if (hasInteractive) score += 5;
+      if (hasSend) score += 3;
+      if (hasBotText) score += 2;
+      if (score >= 5 && score >= bestScore) {
+        best = el;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
   async function handleChatbot(doc) {
     for (let turn = 0; turn < 15; turn++) {
       await sleep(2500);
-      const drawer = [...doc.querySelectorAll(SELECTORS.chatbot)].find(visible);
+      const drawer = findChatbotDrawer(doc);
       if (!drawer) return true;    // chatbot gone → done
       const chatScope = resolveChatScope(doc, drawer);
 
       // Latest bot question = last non-empty bot message in the drawer
       const msgs = [...chatScope.querySelectorAll(SELECTORS.botMessage)]
         .map((m) => m.textContent.trim()).filter(Boolean);
-      const question = msgs[msgs.length - 1] || chatScope.textContent.trim().slice(0, 200);
+      const fallbackQ = [...chatScope.querySelectorAll('p, span, div')]
+        .filter((el) => el.children.length === 0 && !el.closest('label, button, [role="radio"], [role="option"], [role="button"]'))
+        .map((el) => el.textContent.trim())
+        .filter((t) => t.length > 5 && !SELECTORS.chatSendText.test(t));
+      const question = msgs[msgs.length - 1] || fallbackQ[fallbackQ.length - 1] || chatScope.textContent.trim().slice(0, 200);
       log(`  🤖 Q: "${question.slice(0, 80)}"`);
 
       // 1. Option chips / radios / checkboxes / select → match CV/branch/YES across all options
@@ -434,21 +288,10 @@
 
       if (options.length) {
         const optionTexts = options.map((o) => o.textContent.replace(/\s+/g, ' ').trim());
-        let idx = pickChatOption(question, optionTexts, CV);
-        if (idx < 0 && typeof window !== 'undefined' && typeof window.__aaPickOption === 'function') {
-          idx = await window.__aaPickOption({ question, options: optionTexts }).catch(() => -1);
-          if (idx === -2) { log('  🚫 chatbot dealbreaker detected — stopping.'); return false; }
-        }
-        if (idx < 0 && (CONFIG.groqKey || CONFIG.geminiKey || typeof window.__aaAskLLM === 'function')) {
-          const choice = await callLLM(
-            `Pick the single best matching option for this job application question based ONLY on my profile. Reply ONLY with the exact option text, nothing else.\n\nCandidate:\n${CV.profileContext || JSON.stringify(CV)}\n\nQuestion: ${question}\nOptions:\n${optionTexts.map((t, i) => `${i + 1}. ${t}`).join('\n')}`
-          );
-          if (choice) {
-            idx = optionTexts.findIndex((t) => choice.toLowerCase().includes(t.toLowerCase()));
-          }
-        }
-        if (idx < 0) {
-          log(`  ⚠ NEEDS_REVIEW: no confident option match for "${question.slice(0, 60)}" — stopping chatbot for manual review.`);
+        const res = await ask({ question, options: optionTexts });
+        const idx = res ? res.index : -1;
+        if (!(idx >= 0)) {
+          log(`  ⚠ NEEDS_ANSWER: "${question.slice(0, 60)}"`);
           return false;
         }
         const pick = options[idx];
@@ -459,13 +302,10 @@
         const optEls = [...selectEl.options].filter((o) => o.value && !/^select|^choose|^--/i.test(o.text.trim()));
         if (optEls.length) {
           const optTexts = optEls.map((o) => o.text.trim());
-          let idx = pickChatOption(question, optTexts, CV);
-          if (idx < 0 && typeof window !== 'undefined' && typeof window.__aaPickOption === 'function') {
-            idx = await window.__aaPickOption({ question, options: optTexts }).catch(() => -1);
-            if (idx === -2) { log('  🚫 chatbot dealbreaker detected — stopping.'); return false; }
-          }
-          if (idx < 0) {
-            log(`  ⚠ NEEDS_REVIEW: no confident dropdown match for "${question.slice(0, 60)}" — stopping chatbot for manual review.`);
+          const res = await ask({ question, options: optTexts });
+          const idx = res ? res.index : -1;
+          if (!(idx >= 0)) {
+            log(`  ⚠ NEEDS_ANSWER: "${question.slice(0, 60)}"`);
             return false;
           }
           const chosen = optEls[idx];
@@ -477,7 +317,9 @@
         // 2. Free-text answer into the contenteditable / input
         const input = [...chatScope.querySelectorAll(SELECTORS.chatInput)].filter(visible).pop();
         if (!input) { log('  ⚠ chatbot: no options and no input found — finish it manually.'); return false; }
-        const answer = await answerQuestion(question);
+        const res = await ask({ question, inputType: input.type === 'number' ? 'number' : 'text' });
+        if (!res) { log(`  ⚠ NEEDS_ANSWER: "${question.slice(0, 60)}"`); return false; }
+        const answer = res.value;
         input.scrollIntoView({ block: 'center', inline: 'nearest' });
         if (input.isContentEditable) {
           // execCommand performs a real edit, so the browser fires a trusted
@@ -513,10 +355,13 @@
 
   // ======================= APPLY TO ONE JOB (in popup) =======================
   async function applyInPopup(popup, job) {
+    // Navigation is asynchronous: without this mark, the next check still sees the PREVIOUS
+    // job's page, grabs its Apply button, and clicks a button that no longer exists.
+    try { popup.document.__aaOld = true; } catch (e) { }
     popup.location.href = job.href;
     const applyBtn = await waitFor(() => {
       const doc = popup.document;
-      if (!doc || doc.readyState !== 'complete') return null;
+      if (!doc || doc.__aaOld || doc.readyState !== 'complete') return null;
       if (findButtonByText(doc, SELECTORS.externalApplyText)) return 'external';
       const btn = findButtonByText(doc, SELECTORS.applyButtonText) ||
         doc.querySelector('#apply-button, button[id*="apply" i]');
@@ -524,12 +369,13 @@
       return btn;
     }, 15000);
 
-    if (!applyBtn) { log('  ⚠ no Apply button found — skipping.'); return false; }
+    if (!applyBtn) { log('  ⚠ no Apply button found — will retry.'); report('retry', 'no Apply button'); return false; }
     if (applyBtn === 'external') {
       log(`  ⏭ Skipping external company-site job: ${job.title}`);
+      report('manual', 'apply on company site');
       return 'external-skipped';
     }
-    if (applyBtn === 'applied') { log('  already applied — skipping.'); return false; }
+    if (applyBtn === 'applied') { log('  already applied — skipping.'); report('skipped', 'already applied'); return false; }
 
     const lateExternalButton = await waitFor(() => {
       const doc = popup.document;
@@ -537,6 +383,7 @@
     }, 2000);
     if (lateExternalButton) {
       log(`  ⏭ Skipping external company-site job: ${job.title}`);
+      report('manual', 'apply on company site');
       return 'external-skipped';
     }
 
@@ -553,6 +400,7 @@
         const fit = await window.__aaScoreJob({ title: job.title, company: '', jdText, site: 'naukri' }).catch(() => null);
         if (fit && !fit.apply) {
           log(`  ⏭ JD fit skip (${fit.score}/10): ${fit.reason}`);
+          report(fit.review ? 'retry' : 'skipped', fit.reason);
           return false;
         }
         if (fit && fit.reason) log(`  ✔ JD fit ok (${fit.score}/10: ${fit.reason})`);
@@ -583,7 +431,7 @@
     const confirmed = () => {
       const d = doc();
       if (!d || !d.body) return false;
-      return SELECTORS.appliedToast.test(d.body.textContent) ||
+      return SELECTORS.appliedToast.test(d.body.innerText) ||
         (applyBtn.isConnected && SELECTORS.alreadyAppliedText.test(applyBtn.textContent.trim()));
     };
 
@@ -594,15 +442,15 @@
     const outcome = await waitFor(() => {
       const d = doc();
       if (!d || !d.body) return null;
-      if (SELECTORS.alreadyAppliedToast.test(d.body.textContent)) return 'duplicate';
-      const drawer = d.querySelector(SELECTORS.chatbot);
-      if (drawer && visible(drawer)) return 'chatbot';
+      if (SELECTORS.alreadyAppliedToast.test(d.body.innerText)) return 'duplicate';
+      const drawer = findChatbotDrawer(d);
+      if (drawer) return 'chatbot';
       return confirmed() ? 'applied' : null;
     }, 10000);
-    if (outcome === 'duplicate') { log('  ↩ already applied to this job — not counting it.'); return false; }
+    if (outcome === 'duplicate') { log('  ↩ already applied to this job — not counting it.'); report('skipped', 'already applied'); return false; }
     if (outcome === 'chatbot') {
       const ok = await handleChatbot(doc());
-      if (!ok) return false;
+      if (!ok) { report('needs-answer', 'screening question'); return false; }
     }
 
     // Confirm success (toast or Apply button turned into "Applied")
@@ -617,11 +465,13 @@
       // Some job pages render the external-apply control after a generic Apply button.
       if (d && findButtonByText(d, SELECTORS.externalApplyText)) {
         log(`  ⏭ External company-site job detected; skipping: ${job.title}`);
+        report('manual', 'apply on company site');
         return 'external-skipped';
       }
       const btns = d && d.body ? [...d.querySelectorAll('button')].filter(visible)
         .map((b) => b.textContent.trim()).filter(Boolean).slice(0, 8) : [];
       log('  ⚠ could not confirm success — check the popup.');
+      report('retry', 'could not confirm success');
       log(`  🔬 calibration — url: ${d ? d.location.href.slice(0, 120) : '(no document)'}`);
       log(`  🔬 calibration — visible buttons: ${JSON.stringify(btns)}`);
       log(`  🔬 calibration — page text: "${d && d.body ? d.body.textContent.replace(/\s+/g, ' ').trim().slice(0, 300) : ''}"`);

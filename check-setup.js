@@ -71,57 +71,26 @@ function checkConfig() {
   return CV;
 }
 
-// ------------------------------------------------------------------- answer bank
-function bankFrom(file, marker) {
-  const src = fs.readFileSync(path.join(__dirname, file), "utf8");
-  const start = src.indexOf(marker);
-  if (start < 0) return null;
-  let i = src.indexOf("[", start),
-    d = 0,
-    end = -1;
-  for (let j = i; j < src.length; j++) {
-    if (src[j] === "[") d++;
-    else if (src[j] === "]") {
-      d--;
-      if (!d) {
-        end = j;
-        break;
-      }
-    }
-  }
+// ------------------------------------------------------------------- answers
+async function checkAnswers() {
+  const { createAnswerEngine } = require("./answer-engine");
   const { CV } = require("./config");
-  return new Function("CV", "return " + src.slice(i, end + 1) + ";")(CV);
-}
-
-function checkAnswers() {
-  const questions = [
-    "What is your current company?",
-    "Notice period",
-    "Current CTC",
-    "Expected CTC",
-    "Years of experience",
-    "Email address",
-    "Where are you currently located?",
-    "LinkedIn profile URL",
-    "GitHub profile",
-    "Tell us about yourself",
-  ];
-  for (const [file, marker, label] of [
-    ["naukri-auto-apply.js", "const QA_BANK = [", "naukri answers"],
-    ["wellfound-auto-apply.js", "const QA_BANK = [", "wellfound answers"],
-  ]) {
-    try {
-      const bank = bankFrom(file, marker);
-      const misses = questions.filter((q) => {
-        const hit = bank.find(([re]) => re.test(q));
-        return !hit || !String(hit[1] ?? "").trim();
-      });
-      misses.length
-        ? warn(label, `${misses.length} unanswered: ${misses.join("; ")}`)
-        : pass(label, `all ${questions.length} sample questions answered`);
-    } catch (e) {
-      fail(label, e.message);
-    }
+  const answersPath = path.join(__dirname, "answers.json");
+  if (!fs.existsSync(answersPath)) return fail("answers.json", "copy answers.example.json to answers.json and fill it in");
+  try {
+    const engine = createAnswerEngine({ CV, answersPath, pendingPath: null });
+    const questions = [
+      "Are you willing to relocate?", "Do you have a PF account?", "Notice period", "Current CTC", "Expected CTC",
+      "Total years of experience", "How many years of experience in React?", "How many years of experience in Node.js?",
+      "Rate your communication skills out of 10", "Do you have any active backlogs?",
+    ];
+    const misses = [];
+    for (const question of questions) if (!(await engine.answer({ question, site: "naukri" }))) misses.push(question);
+    misses.length
+      ? warn("common questions", `will be held until you fill these: ${misses.join("; ")}`)
+      : pass("common questions", `all ${questions.length} answered`);
+  } catch (e) {
+    fail("answers", e.message);
   }
 
   // external ATS field matching, including the snake_case and "contact no" forms
@@ -331,7 +300,7 @@ async function checkSessions() {
 (async () => {
   console.log("Checking setup...\n");
   checkConfig();
-  checkAnswers();
+  await checkAnswers();
   checkCoverLetter();
   checkFiles();
   if (!QUICK) await checkSessions();

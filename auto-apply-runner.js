@@ -14,10 +14,12 @@
  */
 const path = require('path');
 const fs = require('fs');
-const { CV, geminiKey, geminiModel, groqKey, groqModel, groqFastModel, nvidiaKey, nvidiaModel, minFitScore, alertWebhookUrl, resumePath: RESUME_PATH } = require('./config'); // personal data from .env
+const { CV, geminiKey, geminiModel, groqKey, groqModel, groqFastModel, nvidiaKey, nvidiaModel, minFitScore, alertWebhookUrl, resumePath: RESUME_PATH, env } = require('./config'); // personal data from .env
 const { minimizeBrowserWindows, hideBrowserWindows, SHOW_FLAG } = require('./window-utils');
 const { applyExternal } = require('./external-apply'); // "Apply on company site" jobs, driven from Node
-const { scoreJobFit, pickOptionSmart, notifyAlert, createLLMRouter } = require('./llm-helpers');
+const { scoreJobFit, notifyAlert, createLLMRouter } = require('./llm-helpers');
+const { createAnswerEngine } = require('./answer-engine');
+const { createLedger } = require('./job-ledger');
 // stealth patches the fingerprint leaks reCAPTCHA uses to flag automation; falls back to plain playwright
 let chromium;
 try {
@@ -81,6 +83,7 @@ const SITES = {
     // count both real submits and dry-run "would submit" so pacing works in both modes
     submittedRe: /application submitted|would click: "Submit/i,
     storeKey: 'autoApply', // localStorage key the console script uses (seen jobs + submit count)
+    perRun: 10,
   },
   wellfound: {
     script: 'wellfound-auto-apply.js',
@@ -121,6 +124,10 @@ const SITES = {
     profile: '.naukri-apply-profile',
     searches: [
       'https://www.naukri.com/full-stack-developer-jobs?experience=1&jobAge=7',
+      'https://www.naukri.com/web-developer-jobs?experience=0&jobAge=7',
+      'https://www.naukri.com/node-js-developer-jobs?experience=0&jobAge=7',
+      'https://www.naukri.com/react-js-developer-jobs?experience=0&jobAge=7',
+      'https://www.naukri.com/mern-stack-developer-jobs?experience=0&jobAge=7',
       'https://www.naukri.com/software-developer-jobs?experience=1&jobAge=7',
       'https://www.naukri.com/software-engineer-jobs?experience=1&jobAge=7',
       'https://www.naukri.com/frontend-developer-jobs?experience=1&jobAge=7',
@@ -149,7 +156,8 @@ if (!site) {
 
 // Hard daily cap per site, tracked across runs in a state file — multiple logons in
 // one day resume the count instead of restarting it, and stop dead at the cap.
-const DAILY_CAP = site.dailyCap || 50;
+// Override with e.g. NAUKRI_DAILY_CAP=30 in .env. Higher caps mean higher ban risk.
+const DAILY_CAP = Number(env(`${SITE_ARG.toUpperCase()}_DAILY_CAP`)) || site.dailyCap || 50;
 const STATE_FILE = path.join(__dirname, `apply-state-${SITE_ARG}.json`);
 const todayKey = new Date().toDateString();
 let dayState = { date: todayKey, count: 0 };
@@ -169,13 +177,22 @@ const IDLE_ROTATE_MS = 4 * 60 * 1000;
 
 const log = (msg) => console.log(`[${new Date().toLocaleString()}] [${SITE_ARG}] ${msg}`);
 
+const ledger = createLedger({
+  file: path.join(__dirname, `job-ledger-${SITE_ARG}.json`),
+  queueFile: path.join(__dirname, 'manual-queue.csv'),
+  site: SITE_ARG,
+});
+
 // ======== CSV log of every submitted application (created once, appended forever) ========
 const CSV_FILE = path.join(__dirname, 'applications.csv');
 const SKILLS = ['JavaScript', 'TypeScript', 'Python', 'Java', 'React', 'Next.js', 'Mocroservices', 'Node.js', 'springboot',
   'Express', 'FastAPI', 'MongoDB', 'PostgreSQL', 'Redis', 'GraphQL', 'WebSockets', 'Docker', 'Kubernetes', 'RESTAPIs', 'RestfulAPI', 'C/C++', 'Data Structues and Algorithms', 'DSA', 'Software Development Life Cycle', 'SDLC', 'Database Management System', 'Git', 'GitHub', 'Verson Control',
   'GCP', 'AWS', 'CI/CD', 'LangChain', 'LangGraph', 'RAG', 'LLM', 'GenAI', 'Machine Learning', 'MCP', 'Pinecone', 'FAISS'];
 const matchSkills = (t) => { const l = t.toLowerCase(); return SKILLS.filter((s) => l.includes(s.toLowerCase())).join('; '); };
-const csvRow = (vals) => vals.map((v) => '"' + String(v || '').replace(/"/g, '""').replace(/\s+/g, ' ').trim() + '"').join(',') + '\n';
+const csvRow = (vals) => vals.map((v) => {
+  const s = String(v || '').replace(/\s+/g, ' ').trim().replace(/^[=+\-@]/, "'$&");
+  return '"' + s.replace(/"/g, '""') + '"';
+}).join(',') + '\n';
 function logApplication(job) {
   // one-time migration: archive a CSV written before the Job Link column existed
   // Also re-archive when the Verified column was added, so older rows (which carry
@@ -310,6 +327,13 @@ const persistSeen = (key) => {
   let lastActivity = Date.now();
   let lastSubmitAt = Date.now();
   let searchIdx = 0;
+  let currentJob = null; // {key,title,company,link} of the job the page script is on
+  // Only a final outcome is written to seen-<site>.json. Everything else comes back next run.
+  const settle = (status, reason, job = currentJob) => {
+    if (!LIVE || !job) return;
+    if (ledger.record(job.key, status, { title: job.title, company: job.company, link: job.link, reason }).final) persistSeen(job.key);
+  };
+  let answers;
   let pendingJob = null; // details of the job currently being applied to, for the CSV
   let lastFitNote = '';
   const externalQueue = [];              // "Apply on company site" jobs, handled in Node
@@ -335,6 +359,13 @@ const persistSeen = (key) => {
     log,
   });
   const askLLM = (prompt, opts) => llmRouter.askLLM(prompt, opts);
+  answers = createAnswerEngine({
+    CV,
+    answersPath: path.join(__dirname, 'answers.json'),
+    pendingPath: path.join(__dirname, 'pending-questions.json'),
+    askLLM: llmRouter.hasProvider ? askLLM : null,
+    log,
+  });
 
   function buildInjection() {
     const remaining = Math.max(0, TARGET - submitted);
@@ -346,7 +377,7 @@ const persistSeen = (key) => {
     // so no PII lives in the injected script itself
     return `(async () => {
       if (window.__aaBusy) return; window.__aaBusy = true;
-      window.__APPLY_CONFIG = ${JSON.stringify({ CV, geminiKey, geminiModel, groqKey, groqModel, seen: [...seenJobs], remaining })};
+      window.__APPLY_CONFIG = ${JSON.stringify({ CV, runner: true, seen: [...seenJobs], remaining })};
       try { await ${raw}
       } finally { window.__aaBusy = false; }
     })()`;
@@ -488,6 +519,14 @@ const persistSeen = (key) => {
         return;
       }
 
+      if (clean.startsWith('JOB_OUTCOME:')) {
+        try {
+          const o = JSON.parse(clean.slice('JOB_OUTCOME:'.length));
+          settle(o.status, o.reason);
+        } catch (e) { }
+        return;
+      }
+
       if (/JD fit skip/.test(clean)) skippedFit++;
       const fitMatch = clean.match(/JD fit ok \((\d+\/10[^)]*)\)/);
       if (fitMatch) {
@@ -515,7 +554,8 @@ const persistSeen = (key) => {
         const idm = (link || main).match(/\/jobs\/(\d+)/);
         const jkm = (link || '').match(/[?&]jk=([a-f0-9]+)/i);
         const slug = idm ? '/jobs/' + idm[1] : (jkm ? 'jk:' + jkm[1] : ((link || '').split('?')[0] || undefined));
-        if (slug) persistSeen(slug); // persists across restarts & runs in seen-<site>.json
+        if (slug) seenJobs.add(slug); // this run only; settle() decides whether it is permanent
+        currentJob = slug ? { key: slug, title: title.trim(), company: company.trim(), link: (link || '').trim() } : null;
         pendingJob = { title: title.trim(), company: (company || '').replace(/^\?$/, '').trim(), link: (link || '').trim(), salary: (cardSalary || '').trim(), skills: '', jd: lastFitNote };
         lastFitNote = '';
         // scrape details once the job pane/description has rendered
@@ -555,6 +595,8 @@ const persistSeen = (key) => {
         log(`==> ${submitted}/${TARGET} this run (${dayState.count + (LIVE ? 1 : 0)}/${DAILY_CAP} today)`);
         if (LIVE) { // dry runs don't pollute the CSV or the daily count
           bumpDayCount();
+          settle('applied');
+          const applied = currentJob;
           const job = pendingJob || { title: 'unknown' };
           if (!site.appliedListUrl) {
             job.verified = 'n/a';
@@ -565,7 +607,10 @@ const persistSeen = (key) => {
             verifyInAppliedList(job, page.context()).then((v) => {
               job.verified = v;
               if (v === 'verified') log(`  ✔ verified — job is in ${SITE_ARG}'s applied list`);
-              else if (v === 'missing') log(`  ❌ NOT in ${SITE_ARG}'s applied list — the submission did not register`);
+              else if (v === 'missing') {
+                log(`  ❌ NOT in ${SITE_ARG}'s applied list — the submission did not register`);
+                settle('manual', 'submitted but not in applied list', applied);
+              }
               else log('  ? verification unavailable — CSV row marked unverified');
               try { logApplication(job); } catch (e) { log('CSV write failed: ' + e.message); }
             });
@@ -609,8 +654,8 @@ const persistSeen = (key) => {
     await ctx.exposeFunction('__aaScoreJob', (job) =>
       scoreJobFit(job || {}, { CV, minFitScore, askLLM: llmFast })
     ).catch(() => { });
-    await ctx.exposeFunction('__aaPickOption', (q) =>
-      pickOptionSmart(q || {}, { CV, askLLM: llmFast })
+    await ctx.exposeFunction('__aaAnswer', (q) =>
+      answers.answer({ ...(q || {}), site: SITE_ARG, job: currentJob?.link })
     ).catch(() => { });
     await tuckAway(ctx);
 
@@ -666,6 +711,7 @@ const persistSeen = (key) => {
 
       // Supervisor: re-inject the search tab when idle, close finished form tabs,
       // rotate searches on inactivity, stop on target/time or verification challenge.
+      const idleSince = new WeakMap();
       while (submitted < TARGET && Date.now() < deadline && !challengeBlocked) {
         await new Promise((r) => setTimeout(r, 12000));
 
@@ -678,8 +724,10 @@ const persistSeen = (key) => {
           if (VERIFY_PAGES.has(p)) continue;
           if (await isBusy(p)) anyBusy = true;
           // finished smartapply/form tabs: close them so tabs don't pile up
-          if (p !== mainPage && /smartapply|\/apply/.test(p.url()) && !(await isBusy(p))) {
-            await p.close().catch(() => { });
+          if (p !== mainPage && /smartapply|\/apply/.test(p.url())) {
+            if (await isBusy(p)) idleSince.delete(p);
+            else if (!idleSince.has(p)) idleSince.set(p, Date.now());
+            else if (Date.now() - idleSince.get(p) > 30000) await p.close().catch(() => { });
           }
           // live mode: after submit the form tab returns to search — close that duplicate search tab
           if (p !== mainPage && site.injectOn(p.url()) && !/smartapply|\/apply/.test(p.url()) && !(await isBusy(p))) {
@@ -776,6 +824,12 @@ const persistSeen = (key) => {
 
   const summary = `Finished: ${submitted}/${TARGET} applications ${LIVE ? 'submitted' : 'simulated (dry run)'}, ${skippedFit} skipped by JD fit gate.`;
   log(summary);
+  const waiting = answers.unanswered();
+  if (waiting) {
+    const msg = `${waiting} screening question(s) need your answer in pending-questions.json`;
+    log(msg);
+    await notifyAlert(`Auto-Apply [${SITE_ARG}] needs answers`, msg, { webhookUrl: alertWebhookUrl, desktop: SCHEDULED });
+  }
   if (site.externalApply) {
     log(`External (company site): ${extStats.applied} applied, ${extStats.skipped} skipped (account required / not a form), ` +
       `${extStats.failed} failed, ${externalQueue.length} left in queue.`);

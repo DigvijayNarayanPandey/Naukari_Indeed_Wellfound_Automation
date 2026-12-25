@@ -3,7 +3,7 @@
  * Verifies JD fit JSON parsing, dealbreaker rules, and smart option picking offline.
  */
 const assert = require('assert');
-const { parseFitScoreJson, quickDealbreakerCheck, scoreJobFit, pickOptionSmart, createLLMRouter } = require('./llm-helpers');
+const { parseFitScoreJson, quickDealbreakerCheck, scoreJobFit, createLLMRouter } = require('./llm-helpers');
 
 // ---- JSON parsing & fail-open behavior ----
 assert.deepStrictEqual(
@@ -30,54 +30,18 @@ assert.strictEqual(quickDealbreakerCheck('Full Stack Developer', '0-2 years MERN
     skills: 'Java, React.js, Node.js, MongoDB',
   };
 
-  assert.strictEqual(
-    await pickOptionSmart({
-      question: 'Select your engineering branch',
-      options: ['Mechanical', 'Computer Science & Engineering', 'Civil'],
-    }, { CV }),
-    1
-  );
-
-  assert.strictEqual(
-    await pickOptionSmart({
-      question: 'Are you willing to sign a 2 year bond?',
-      options: ['Yes', 'No'],
-    }, { CV }),
-    1,
-    'bond question should pick No'
-  );
-
-  assert.strictEqual(
-    await pickOptionSmart({
-      question: 'Are you willing to sign a 2 year bond?',
-      options: ['Yes, I agree'],
-    }, { CV }),
-    -2,
-    'mandatory bond with no No option should abort (-2)'
-  );
-
-  assert.strictEqual(
-    await pickOptionSmart({
-      question: 'What is your notice period?',
-      options: ['30 days', 'Immediate', '60 days'],
-    }, { CV }),
-    1
-  );
-
-  // Unknown question with no LLM must return -1 (never blindly guess Yes)
-  assert.strictEqual(
-    await pickOptionSmart({
-      question: 'Are you authorized to work in Mars?',
-      options: ['Yes', 'No'],
-    }, { CV }),
-    -1,
-    'unknown question with no LLM must not blindly pick Yes'
-  );
-
   // Missing JD or unavailable LLM must fail closed (NEEDS_REVIEW)
   const noJd = await scoreJobFit({ title: 'Software Engineer', jdText: 'short' }, { CV, minFitScore: 5 });
   assert.strictEqual(noJd.apply, false);
   assert.strictEqual(noJd.review, true);
+
+  const noKey = await scoreJobFit({ title: 'React Developer', jdText: 'Freshers welcome. React developer needed for our product team.' }, { CV, askLLM: null });
+  assert.strictEqual(noKey.apply, true, 'no LLM key must not mean "apply to nothing"');
+
+  const outage = await scoreJobFit({ title: 'React Developer', jdText: 'Freshers welcome. React developer needed for our product team.' }, { CV, askLLM: async () => '' });
+  assert.strictEqual(outage.apply, false);
+  assert.strictEqual(outage.review, true);
+  assert.strictEqual(outage.reason, 'LLM unavailable (will retry)');
 
   // ---- multi-provider LLM router ----
   const calls = [];

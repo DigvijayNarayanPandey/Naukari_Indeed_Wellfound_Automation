@@ -4,8 +4,14 @@
 # runtime output
 *.log
 applications*.csv
+manual-queue.csv
 apply-state-*.json
+job-ledger-*.json
 seen-*.json
+answers.json
+pending-questions.json
+*.broken
+*.tmp
 *.png
 
 # saved browser sessions (contain logged-in cookies)

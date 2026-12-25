@@ -75,7 +75,14 @@ for (const [title, expected] of [
   ['Graduate Engineer Trainee', true],
   ['Trainee Software Developer', true],
   ['Trainee Software Engineer', true],
-  ['React Developer', false],
+  ['React Developer', true],
+  ['MERN Stack Developer', true],
+  ['Node.js Developer', true],
+  ['Full Stack Engineer', true],
+  ['SDE 1', true],
+  ['SDE-2', false],
+  ['React Native Developer', false],
+  ['Software Engineer II', false],
   ['AI Engineer', false],
   ['Mobile Developer', false],
   ['Senior Software Engineer', false],
@@ -97,8 +104,9 @@ for (const [label, expected] of [
   ['0 – 2 Yrs', true],
   ['1 to 2 years', true],
   ['2 years', true],
-  ['0-4 years', false],
-  ['1-3 years', false],
+  ['0-4 years', true],
+  ['1-3 years', true],
+  ['2-5 years', false],
   ['3 years', false],
   ['3-5 years Internship', false],
   ['2+ years', false],
@@ -107,49 +115,47 @@ for (const [label, expected] of [
   assert.strictEqual(experienceWithinTwoYears(label), expected, label);
 }
 
-const pickChatOption = loadFunction('pickChatOption');
-const sampleCv = {
-  branch: 'Computer Science and Engineering',
-  education: 'B.Tech, SMIT (2022-2026)',
-  noticePeriod: '0 days',
-  yearsNumber: '0',
-  gender: 'Male',
-  location: 'Bengalore, India',
+const findChatbotDrawer = (() => {
+  const start = source.indexOf('function findChatbotDrawer(');
+  assert.notStrictEqual(start, -1, 'findChatbotDrawer should exist');
+  let depth = 0;
+  let end = -1;
+  for (let i = source.indexOf('{', start); i < source.length; i++) {
+    if (source[i] === '{') depth++;
+    else if (source[i] === '}' && --depth === 0) {
+      end = i + 1;
+      break;
+    }
+  }
+  assert.notStrictEqual(end, -1, 'findChatbotDrawer should be a complete function');
+  return vm.runInNewContext(`(${source.slice(start, end)})`, {
+    visible: () => true,
+    findChatSendButton: (_doc, el) => el._hasSend ? {} : null,
+  });
+})();
+
+const fakeNavDrawer = {
+  className: 'nI-gNb-drawer',
+  id: '',
+  textContent: 'PrepareRolesenseNCATExpert speakResume makerPersonalised interview Q/A',
+  closest: () => null,
+  querySelector: () => null,
+  _hasSend: false,
 };
+const fakeChatDrawer = {
+  className: 'chatbot_DrawerContentWrapper',
+  id: '',
+  textContent: "Hi Digvijay, thank you for showing interest. Kindly answer all the recruiter's questions.",
+  closest: () => null,
+  querySelector: (sel) => /label|radio/.test(sel) ? {} : null,
+  _hasSend: true,
+};
+const pickedDrawer = findChatbotDrawer({ querySelectorAll: () => [fakeNavDrawer, fakeChatDrawer] });
+assert.strictEqual(pickedDrawer, fakeChatDrawer, 'must ignore nav drawer and pick real chatbot drawer');
 assert.strictEqual(
-  pickChatOption('Please select your branch', ['Aeronautical Engineering', 'Civil Engineering', 'Computer Science and Engineering', 'Mechanical Engineering'], sampleCv),
-  2,
-  'branch should match Computer Science and Engineering'
-);
-assert.strictEqual(
-  pickChatOption('Select specialization', ['Electrical', 'Computer Science & Engineering', 'IT'], sampleCv),
-  1,
-  'branch should match Computer Science & Engineering'
-);
-assert.strictEqual(
-  pickChatOption('Are you willing to travel to Palam, New Delhi?', ['Yes', 'No'], sampleCv),
-  0,
-  'yes/no travel question should pick Yes'
-);
-assert.strictEqual(
-  pickChatOption('Are you willing to relocate?', ['No', 'Yes'], sampleCv),
-  1,
-  'yes/no question should pick Yes even when second'
-);
-assert.strictEqual(
-  pickChatOption('What is your notice period?', ['30 days', '15 days', 'Immediate'], sampleCv),
-  2,
-  '0 days notice should pick Immediate'
-);
-assert.strictEqual(
-  pickChatOption('Select your gender', ['Female', 'Male'], sampleCv),
-  1,
-  'Male must not match Female'
-);
-assert.strictEqual(
-  pickChatOption('Current city?', ['Mumbai', 'Delhi', 'Bengaluru'], sampleCv),
-  2,
-  'Bengalore should match Bengaluru'
+  findChatbotDrawer({ querySelectorAll: () => [fakeNavDrawer] }),
+  null,
+  'must return null when only a nav drawer is present'
 );
 
-console.log('Naukri title, posting-age, fresher, and chatbot option filters passed.');
+console.log('Naukri title, posting-age, fresher, and chatbot-drawer filters passed.');
